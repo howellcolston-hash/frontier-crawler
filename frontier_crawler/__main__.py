@@ -1,6 +1,6 @@
 """Command line.
 
-    python -m frontier_crawler crawl [--max-fetches N] [--max-minutes M]    follow the crawl queue from the seeds, storing and judging as it goes
+    python -m frontier_crawler crawl [--max-fetches N] [--max-minutes M] [--lane L]    follow the crawl queue from the seeds, storing and judging as it goes
     python -m frontier_crawler judge [--start D --end D]    judge stored documents that have no Jev answers yet (default: last 7 days)
     python -m frontier_crawler ocr [--start D --end D]      read stored scanned PDFs with Tesseract, then judge them (default: last 7 days)
     python -m frontier_crawler capture URL [--click TEXT]   record the data requests a page makes, to write a derived client from
@@ -11,7 +11,8 @@ Environment:
     HF_TOKEN, CRAWLER_HF_REPO    Hugging Face dataset repo that holds everything: tables, crawl state, configuration, run records.
                                  Without both, the folder CRAWLER_DATA_DIR (default ./data) is used instead.
     JEV_API_KEY                  Jev key. Without it documents are stored and left pending.
-    CRAWLER_JEV_MONTHLY_USD      safety ceiling on Jev spend per month in USD (default 10).
+    CRAWLER_JEV_MONTHLY_USD      safety ceiling on Jev spend per month in USD (default 10). Counted per lane: a crawl --lane
+                                 keeps its own spend, so the main crawl and each lane may each spend up to it.
     CRAWLER_PDF_BODIES           text_only (default): a PDF whose text was read in full is stored without its bytes; keep: with them.
     CRAWLER_RAW_REMOTE           an rclone remote path (name:folder): crawl and derived write their bodies shards there instead of
                                  the store, listed in cold/raw-<run id>.jsonl. Needs rclone; its credentials stay with rclone.
@@ -44,7 +45,7 @@ import httpx
 
 from frontier_crawler import capture as capture_module
 from frontier_crawler import derived as derived_module
-from frontier_crawler.frontier import RANKING_MODES, SCOPES, Frontier, crawl, crawl_delays, load_seeds
+from frontier_crawler.frontier import LANE, RANKING_MODES, SCOPES, Frontier, Seed, crawl, crawl_delays, load_seeds
 from frontier_crawler.harvester.readers import normalise
 from frontier_crawler.harvester.cascade import USER_AGENT, HarvesterCascade, _guard_request
 from frontier_crawler.harvester.throttle import HostThrottle
@@ -54,7 +55,7 @@ from frontier_crawler.judge.jev import JevClient
 from frontier_crawler.pipeline import PDF_BODIES, Engine, utc_now
 from frontier_crawler.storage.cold import ColdTier
 from frontier_crawler.storage.shards import bodies_of
-from frontier_crawler.storage.store import HubStore, LocalStore, Store
+from frontier_crawler.storage.store import HubStore, LaneStore, LocalStore, Store
 
 # PROVISIONAL. A stop against a runaway, set well above expected use, not a tuned budget.
 DEFAULT_MONTHLY_USD = 10.0
@@ -180,20 +181,32 @@ def _specs(store: Store, workdir: Path) -> List[derived_module.Spec]:
     return derived_module.load_specs(workdir / "config" / "clients")
 
 
+def lane_seeds(seeds: List[Seed], lane: str) -> List[Seed]:
+    """The seeds a crawl of this lane follows: those with its lane ("" for the main crawl)."""
+    return [seed for seed in seeds if seed.lane == lane]
+
+
+def render_sites(seeds: List[Seed]) -> frozenset:
+    """The registered domains whose HTML always goes to the browser tier: those of seeds marked browser."""
+    return frozenset(site for seed in seeds if seed.browser for site in seed.domains())
+
+
 async def _crawl(args: argparse.Namespace, ctx: Dict[str, Any]) -> None:
-    store = ctx["store"]
+    # A lane crawls only its own seeds, with its own state, beside the main crawl (storage/store.py, LaneStore).
+    store = LaneStore(ctx["store"], args.lane) if args.lane else ctx["store"]
     monthly = float(os.environ.get("CRAWLER_JEV_MONTHLY_USD", DEFAULT_MONTHLY_USD))
     with tempfile.TemporaryDirectory(prefix="crawler-crawl-") as workdir:
         seeds_path = _config(store, Path(workdir), "config/seeds.jsonl")
         if seeds_path is None:
             raise SystemExit("no config/seeds.jsonl in the store")
-        seeds = load_seeds(seeds_path)
+        seeds = lane_seeds(load_seeds(seeds_path), args.lane)
         _configure_questions(store, Path(workdir))
         steer, steer_ignored = _steer(store, Path(workdir))
-        watch, watch_file_ignored, watch_entries_ignored = _watch(store, Path(workdir))
+        # Watched pages are the main crawl's.
+        watch, watch_file_ignored, watch_entries_ignored = _watch(store, Path(workdir)) if not args.lane else ([], 0, 0)
         ranking, scope, ranking_ignored = _ranking(store, Path(workdir))
         throttle = HostThrottle(args.min_interval)
-        async with httpx.AsyncClient() as http, HarvesterCascade(throttle=throttle) as cascade:
+        async with httpx.AsyncClient() as http, HarvesterCascade(throttle=throttle, render_sites=render_sites(seeds)) as cascade:
             encoder, encoder_status = open_encoder(store, Path(workdir))
             engine = Engine(store, cascade, workdir=Path(workdir), jev=open_jev(http), monthly_usd=monthly, concurrency=args.concurrency,
                             pdf_bodies=pdf_bodies(), encoder=encoder, encoder_status=encoder_status, cold=ColdTier.from_env())
@@ -321,7 +334,7 @@ def _run(args: argparse.Namespace, params: Dict[str, Any], job: Any) -> None:
         "params": params, "notes": ctx["notes"], "stats": stats,
         "runner": f"github:{os.environ['GITHUB_RUN_ID']}" if os.environ.get("GITHUB_RUN_ID") else "local",
     }
-    name = f"{started.strftime('%Y%m%dT%H%M%SZ')}-{args.command}.json"
+    name = f"{started.strftime('%Y%m%dT%H%M%SZ')}-{args.command}{'-' + params['lane'] if params.get('lane') else ''}.json"
     with tempfile.TemporaryDirectory(prefix="crawler-run-") as workdir:
         path = Path(workdir) / name
         path.write_text(json.dumps(record, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -348,6 +361,7 @@ def main(argv: Optional[List[str]] = None) -> None:
     crawler.add_argument("--min-interval", type=float, default=1.0, help="seconds between requests to one host")
     # PROVISIONAL. Not higher until the queue and storage stages make a faster pace safe.
     crawler.add_argument("--concurrency", type=int, default=12, help="pages fetched at once")
+    crawler.add_argument("--lane", default="", help="follow only the seeds of this lane, with its own crawl state (default: the main crawl)")
     for name, text in (("judge", "judge stored documents that have no Jev answers"), ("ocr", "read stored scanned PDFs with Tesseract")):
         later = sub.add_parser(name, help=text)
         later.add_argument("--start")
@@ -377,7 +391,9 @@ def main(argv: Optional[List[str]] = None) -> None:
     elif args.command == "derived" and args.check:
         asyncio.run(_derived(args, {"store": open_store()}))
     elif args.command == "crawl":
-        _run(args, {"max_fetches": args.max_fetches, "max_minutes": args.max_minutes}, _crawl)
+        if not LANE.fullmatch(args.lane):
+            raise SystemExit("--lane must be lowercase letters, digits and hyphens")
+        _run(args, {"max_fetches": args.max_fetches, "max_minutes": args.max_minutes, "lane": args.lane}, _crawl)
     elif args.command == "derived":
         _run(args, {}, _derived)
     else:

@@ -319,6 +319,8 @@ class Seed:
     deny: Tuple[re.Pattern, ...] = ()
     allowance: Optional[int] = None
     patterns_ignored: int = 0
+    lane: str = ""          # "" for the main crawl; otherwise only `crawl --lane <lane>` follows it, with that lane's own state
+    browser: bool = False   # its sites' HTML always goes to the browser tier
 
     def active(self, today: dt.date) -> bool:
         return self.weight > 0 and (self.until is None or today <= self.until)
@@ -348,9 +350,12 @@ def _patterns(value: Any) -> Tuple[Tuple[re.Pattern, ...], int]:
     return tuple(good), len(value) - len(good)
 
 
+LANE = re.compile(r"(?:[a-z0-9][a-z0-9-]{0,30})?")   # it becomes a folder name in the store (storage/store.py, LaneStore)
+
+
 def load_seeds(path: Path) -> List[Seed]:
-    """One JSON object per line: id, entity, urls (or url), and optionally weight, until, note, sites, allow, deny and
-    allowance (see Seed). A malformed allow or deny pattern is ignored and counted; any other fault stops the load."""
+    """One JSON object per line: id, entity, urls (or url), and optionally weight, until, note, sites, allow, deny,
+    allowance, lane and browser (see Seed). A malformed allow or deny pattern is ignored and counted; any other fault stops the load."""
     seeds: List[Seed] = []
     seen = set()
     for number, line in enumerate(Path(path).read_text(encoding="utf-8").splitlines(), start=1):
@@ -367,6 +372,8 @@ def load_seeds(path: Path) -> List[Seed]:
                 raise ValueError("sites must be a list")
             if allowance is not None and (not isinstance(allowance, int) or isinstance(allowance, bool) or allowance < 0):
                 raise ValueError("allowance must be a whole number >= 0")
+            if not LANE.fullmatch(data.get("lane", "")) or not isinstance(data.get("browser", False), bool):
+                raise ValueError("lane must be a slug and browser true or false")
             seed = Seed(
                 id=str(data["id"]).strip(),
                 entity=str(data["entity"]).strip(),
@@ -376,6 +383,7 @@ def load_seeds(path: Path) -> List[Seed]:
                 note=str(data.get("note", "")),
                 sites=tuple(str(site).strip().lower() for site in data.get("sites") or ()),
                 allow=allow, deny=deny, allowance=allowance, patterns_ignored=bad_allow + bad_deny,
+                lane=data.get("lane", ""), browser=data.get("browser", False),
             )
             if not seed.id or not seed.entity or not all(seed.urls) or seed.id in seen:
                 raise ValueError("id (unique), entity and urls are required")

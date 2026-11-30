@@ -917,3 +917,18 @@ def test_jev_sample_and_the_budget_sample_combine_by_the_smaller_rate(tmp_path: 
             assert engine.engine.stats["jev_sample_rate"] == pytest.approx(expected, abs=1e-4)
     finally:
         judging.configure(judging.EXAMPLE)
+
+
+def test_a_lane_store_moves_only_the_crawl_state(tmp_path: Path) -> None:
+    from frontier_crawler.storage.store import LaneStore, LocalStore
+
+    base = LocalStore(tmp_path / "store")
+    lane = LaneStore(base, "mac")
+    (tmp_path / "f").write_text("x")
+    lane.put_many([(tmp_path / "f", "state/queue/manifest.json"), (tmp_path / "f", "fetches/a.parquet")], "m")
+    assert (tmp_path / "store" / "state" / "lanes" / "mac" / "queue" / "manifest.json").is_file()
+    assert (tmp_path / "store" / "fetches" / "a.parquet").is_file() and not (tmp_path / "store" / "state" / "queue").exists()
+    assert lane.get("state/queue/manifest.json", tmp_path / "g") and not base.get("state/queue/manifest.json", tmp_path / "h")
+    assert lane.list("state/queue") == ["state/queue/manifest.json"] and lane.list("fetches") == ["fetches/a.parquet"]
+    with pytest.raises(ValueError):
+        LaneStore(base, "../x")

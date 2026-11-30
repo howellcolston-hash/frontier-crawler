@@ -693,3 +693,22 @@ def test_a_hung_browser_is_discarded_and_the_page_retried(chromium: FakeChromium
     results, fetcher = _render(["https://a.test/hangs"])
     assert results[0].raw_payload and len(chromium.browsers) == 2 and chromium.drivers[0].stopped
     assert all(c.closed for c in chromium.contexts) and fetcher.counts["browser_relaunches"] == 1
+
+
+def test_a_page_of_a_render_site_goes_to_the_browser_even_with_text_and_links(monkeypatch: pytest.MonkeyPatch) -> None:
+    page = _html("".join(f'<a href="/n/{i}">n</a>' for i in range(12)) + f"<p>{WORDS}</p>")
+
+    async def run(url: str) -> List[str]:
+        browser: List[str] = []
+        async with HarvesterCascade(client=httpx.AsyncClient(transport=httpx.MockTransport(page)), render_sites=frozenset({"b.test"})) as fetcher:
+            async def fake_browser(url: str, *_: Any) -> ScrapeResult:
+                browser.append(url)
+                return ScrapeResult(url, 0, b"", None, 0, "HEADLESS_PLAYWRIGHT", "browser got nothing")
+
+            monkeypatch.setattr(fetcher, "_browser", fake_browser)
+            result = await fetcher.fetch(url)
+        assert result.word_count >= 150   # the plain page is kept when the browser gets nothing
+        return browser
+
+    assert asyncio.run(run("https://www.b.test/x")) == ["https://www.b.test/x"]
+    assert asyncio.run(run("https://notb.test/x")) == [] and asyncio.run(run("https://a.test/x")) == []

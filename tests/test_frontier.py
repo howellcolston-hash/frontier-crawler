@@ -1600,3 +1600,15 @@ def test_a_retired_seeds_queued_entries_join_the_active_seed_covering_their_host
     after.add_seeds(seeds, NOW)
     p4 = after.entry(pages[4]) or {}
     assert after.line("new")["content"] == 5 and p4.get("seed_id", "old") == "old"
+
+
+def test_a_seed_may_name_a_lane_and_ask_for_the_browser_and_bad_values_stop_the_load(tmp_path: Path) -> None:
+    path = tmp_path / "seeds.jsonl"
+    path.write_text(json.dumps({"id": "s", "entity": "s", "urls": ["https://www.example.com/"], "lane": "mac", "browser": True}) + "\n"
+                    + json.dumps({"id": "t", "entity": "t", "urls": ["https://example.org/"]}) + "\n")
+    s, t = load_seeds(path)
+    assert (s.lane, s.browser, t.lane, t.browser) == ("mac", True, "", False)
+    for bad in ({"lane": "Mac"}, {"lane": "a/b"}, {"lane": 7}, {"browser": "yes"}):
+        path.write_text(json.dumps({"id": "s", "entity": "s", "urls": ["https://www.example.com/"], **bad}) + "\n")
+        with pytest.raises(ValueError):
+            load_seeds(path)

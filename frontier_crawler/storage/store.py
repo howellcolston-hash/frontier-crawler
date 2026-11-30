@@ -6,6 +6,7 @@ Input contract:
     store.list(prefix) -> list of remote paths under that folder
 Remote paths are POSIX, relative, and never start with a slash.
 A Hugging Face call is one commit per put_many, so callers batch files (a repo slows after a few thousand commits).
+LaneStore(store, lane) is the same store with the crawl state (state/) moved to state/lanes/<lane>/.
 """
 
 from __future__ import annotations
@@ -139,3 +140,28 @@ class HubStore:
             return []
         # Folders have no size attribute. Only files are returned.
         return sorted(entry.path for entry in entries if getattr(entry, "size", None) is not None)
+
+
+class LaneStore:
+    """A store whose crawl state (state/...) lives under state/lanes/<lane>/, so a lane's crawl (`crawl --lane`, on another
+    machine and schedule) keeps its own queue, lines, hosts and hashes and never overwrites the main crawl's. Tables, cold
+    manifests and models are shared: their files are named by run id, so two runs never write the same one."""
+
+    def __init__(self, store: Store, lane: str) -> None:
+        if not lane or "/" in lane or lane in (".", ".."):
+            raise ValueError("bad lane")
+        self._store, self._prefix = store, f"state/lanes/{lane}/"
+
+    def _map(self, remote: str) -> str:
+        return self._prefix + remote[len("state/"):] if remote.startswith("state/") else remote
+
+    def put_many(self, files: Sequence[Tuple[Path, str]], message: str) -> None:
+        self._store.put_many([(local, self._map(remote)) for local, remote in files], message)
+
+    def get(self, remote: str, local: Path) -> bool:
+        return self._store.get(self._map(remote), local)
+
+    def list(self, prefix: str) -> List[str]:
+        mapped = self._map(prefix.rstrip("/") + "/").rstrip("/")
+        found = self._store.list(mapped)
+        return ["state/" + r[len(self._prefix):] if r.startswith(self._prefix) else r for r in found]

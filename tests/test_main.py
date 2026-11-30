@@ -2,6 +2,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from typing import List
 
 import pytest
 
@@ -150,3 +151,67 @@ def test_pdf_bodies_defaults_to_text_only_and_a_wrong_value_stops_the_run(monkey
     monkeypatch.setenv("CRAWLER_PDF_BODIES", "all")
     with pytest.raises(SystemExit):
         cli.pdf_bodies()
+
+
+def test_a_lane_crawls_only_its_seeds_with_its_own_state_and_the_main_crawl_only_the_rest(tmp_path: Path, monkeypatch) -> None:
+    import asyncio
+
+    from frontier_crawler.harvester.cascade import ScrapeResult
+
+    fetched: List[str] = []
+    rendered: List[frozenset] = []
+    text = "The port authority published the berth schedule and the tariff for bulk cargo. " * 12
+
+    class FakeCascade:
+        def __init__(self, throttle=None, render_sites=frozenset()) -> None:
+            rendered.append(render_sites)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc) -> None:
+            return None
+
+        async def fetch(self, url, timeout=None, connect=None):
+            fetched.append(url)
+            body = f"<html><body><p>{text}</p></body></html>".encode()
+            return ScrapeResult(url, 200, body, text, len(text.split()), "DOM_TRAFILATURA", None, "text/html")
+
+        async def sitemap_entries(self, origin):
+            return [], 0, 0
+
+    store = LocalStore(tmp_path / "store")
+    (tmp_path / "store" / "config").mkdir(parents=True)
+    (tmp_path / "store" / "config" / "seeds.jsonl").write_text(
+        json.dumps({"id": "main", "entity": "m", "urls": ["https://a.test/"]}) + "\n"
+        + json.dumps({"id": "home", "entity": "h", "urls": ["https://b.test/"], "lane": "mac", "browser": True}) + "\n")
+    (tmp_path / "store" / "config" / "watch.json").write_text(json.dumps({"version": 1, "urls": [{"id": "w", "url": "https://c.test/", "every_hours": 1}]}))
+    monkeypatch.setattr(cli, "HarvesterCascade", FakeCascade)
+    monkeypatch.delenv("JEV_API_KEY", raising=False)
+
+    def run(lane: str) -> dict:
+        ctx = {"store": store, "status": "ok", "notes": [], "stats": {}}
+        args = type("Args", (), {"lane": lane, "min_interval": 0.0, "concurrency": 2, "max_fetches": 10, "max_minutes": None})()
+        asyncio.run(cli._crawl(args, ctx))
+        return ctx["stats"]
+
+    run("mac")
+    assert fetched == ["https://b.test/"] and rendered == [frozenset({"b.test"})]   # no watched page, no main seed
+    assert (tmp_path / "store" / "state" / "lanes" / "mac" / "lines.parquet").is_file()
+    assert not (tmp_path / "store" / "state" / "lines.parquet").exists() and list((tmp_path / "store" / "fetches").rglob("*.parquet"))
+    fetched.clear()
+    run("")
+    assert set(fetched) == {"https://a.test/", "https://c.test/"} and rendered[-1] == frozenset()
+    assert (tmp_path / "store" / "state" / "lines.parquet").is_file()
+
+
+def test_a_lane_run_record_is_named_for_its_lane_and_a_bad_lane_is_refused(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(cli, "open_store", lambda: LocalStore(tmp_path))
+
+    async def job(args, ctx):
+        ctx["stats"] = {"stored": 1}
+
+    cli._run(type("Args", (), {"command": "crawl"})(), {"lane": "mac"}, job)
+    assert [p.name.endswith("-crawl-mac.json") for p in (tmp_path / "runs").iterdir()] == [True]
+    with pytest.raises(SystemExit):
+        cli.main(["crawl", "--lane", "../x"])
