@@ -11,7 +11,8 @@ Environment:
     HF_TOKEN, CRAWLER_HF_REPO    Hugging Face dataset repo that holds everything: tables, crawl state, configuration, run records.
                                  Without both, the folder CRAWLER_DATA_DIR (default ./data) is used instead.
     JEV_API_KEY                  Jev key. Without it documents are stored and left pending.
-    CRAWLER_JEV_MONTHLY_USD      safety ceiling on Jev spend per month in USD (default 10).
+    CRAWLER_JEV_MONTHLY_USD      safety ceiling on Jev spend per month in USD (default 10). Counted per lane: a crawl --lane
+                                 keeps its own spend, so the main crawl and each lane may each spend up to it.
     CRAWLER_PDF_BODIES           text_only (default): a PDF whose text was read in full is stored without its bytes; keep: with them.
     CRAWLER_RAW_REMOTE           an rclone remote path (name:folder): crawl and derived write their bodies shards there instead of
                                  the store, listed in cold/raw-<run id>.jsonl. Needs rclone; its credentials stay with rclone.
