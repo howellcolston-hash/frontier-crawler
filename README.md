@@ -18,7 +18,7 @@ mkdir -p data && cp -r examples/config data/
 python -m frontier_crawler crawl --max-minutes 2
 ```
 
-That crawls from `examples/config/seeds.jsonl` into `./data`. `python -m frontier_crawler --help` lists the other commands (`judge`, `ocr`, `capture`, `derived`), and the top of `frontier_crawler/__main__.py` lists the environment variables.
+That crawls from `examples/config/seeds.jsonl` into `./data`. `--lane <lane>` crawls only the seeds of that lane (below). `python -m frontier_crawler --help` lists the other commands (`judge`, `ocr`, `capture`, `derived`), and the top of `frontier_crawler/__main__.py` lists the environment variables.
 
 ## Configuration
 
@@ -42,6 +42,8 @@ A seed line: `{"id": "notices", "entity": "Example notices", "urls": ["https://w
 | `sites` | optional: registered domains beside those of its `urls` that it may queue under scope `source` |
 | `allow`, `deny` | optional: regular expressions (searched anywhere in the URL). A URL it queues, past its starting pages, must match one `allow` pattern if any are given and no `deny` pattern. A malformed pattern is ignored and counted in the run record (`seed_patterns_ignored`) |
 | `allowance` | optional: the most pages it may ever store, all its lines and runs together (counted from `state/lines.parquet`). Once reached, its entries stay queued and are not taken |
+| `lane` | optional: a slug (lowercase letters, digits, hyphens). A seed with a lane is followed only by `crawl --lane <lane>`, and the main crawl (no `--lane`) leaves it out. A lane exists for sites that refuse the main crawl's machines, such as a cloud runner's address range: run its crawl from another machine, on its own schedule. It keeps its own crawl state under `state/lanes/<lane>/` (queue, lines, hosts and their Crawl-delays, hashes, Jev spend), so the two crawls never overwrite each other's state, and writes the same tables (their files are named by run id). It fetches no watched pages. Its run record is `runs/<stamp>-crawl-<lane>.json`. Two consequences: a body both crawls fetch is stored once by each, and a seed moved from one lane to another starts its queue and allowance count afresh |
+| `browser` | optional: `true` sends every HTML page of its sites (the registered domains of its `urls` and `sites`) to the browser tier, not only pages that arrive as an empty shell or refused. For sites whose content is built by script around a page of navigation |
 
 No seed, all its lines together, takes more than 15% (`SEED_RUN_SHARE`, provisional) of a run's `--max-fetches`; past it, its entries stay queued. This holds in every ranking mode and scope.
 

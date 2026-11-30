@@ -278,8 +278,10 @@ class HarvesterCascade:
         client: Optional[httpx.AsyncClient] = None,
         throttle: Optional[HostThrottle] = None,
         browser_slots: int = 4,  # PROVISIONAL: pages rendering at once in the shared browser
+        render_sites: frozenset = frozenset(),  # registered domains whose HTML always goes to the browser (a seed's "browser")
     ) -> None:
         self._timeout_s = timeout_s
+        self._render_sites = render_sites
         self._client = client
         self._owned: Optional[httpx.AsyncClient] = None
         self._throttle = throttle
@@ -468,6 +470,8 @@ class HarvesterCascade:
         words = word_count(text or "")
         # A feed has links but no <a>: its reader's links count too.
         shell = words < MIN_WORDS and body.lower().count(b"<a ") < MIN_LINKS and len(links[0] if links else ()) < MIN_LINKS
+        host = (urlsplit(final_url).hostname or "").lower()
+        shell = shell or any(host == site or host.endswith("." + site) for site in self._render_sites)
         if ((status == 200 and shell) or status in _BROWSER_RETRY_STATUS) and pause is None:   # a server asking for a pause gets one
             return served(text, html_tier, f"plain request: status {status}, {words} words", links, title), True
         return served(text, html_tier, note, links, title), False
