@@ -11,5 +11,5 @@ jobs:
       - env: {I: "${{ secrets.B2_KEY_ID }}", K: "${{ secrets.B2_APPLICATION_KEY }}", B: "${{ secrets.B2_BUCKET }}", E: "${{ secrets.B2_S3_ENDPOINT }}"}
         run: |
           for v in I K B E; do [ -n "${!v}" ] || { echo "a B2 secret is not set ($v)"; exit 1; }; done
-          r=$(curl -s -u "$I:$K" https://api.backblazeb2.com/b2api/v3/b2_authorize_account)
+          r=$(curl -s -u "$I:$K" https://api.backblazeb2.com/b2api/v4/b2_authorize_account)
           python3 -c 'import json,sys,os; d=json.loads(sys.argv[1]); a=d.get("apiInfo",{}).get("storageApi",{}); al=a.get("allowed",{}); names=[x.get("name") for x in al.get("buckets") or []]+[al.get("bucketName")]; ok=os.environ["B"] in names and a.get("s3ApiUrl","").rstrip("/")==os.environ["E"].rstrip("/"); print("authorized:", "accountId" in d, "| bucket and endpoint match:", ok); sys.exit(0 if ok else 1)' "$r"
