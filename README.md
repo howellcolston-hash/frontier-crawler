@@ -7,7 +7,7 @@ A crawler that starts from a few seed pages, follows links outward on its own, s
 - **Three ways to read a page**: plain HTTP, a headless browser when a page is built by script, and OCR (Tesseract) for scanned PDFs.
 - **Derived clients.** Where a page loads its figures from a backend, a small JSON spec can fetch that backend directly; a client whose replies change shape is reported as broken. A spec can also page through an HTML list the crawl cannot reach (form posts, deep paging) and queue its detail pages for the crawl.
 - **Courtesy.** Requests to one host are spaced; a robots.txt `Crawl-delay` lengthens the gap, and a server that answers 429, or 503 with `Retry-After`, is waited out or left alone for the rest of the run.
-- **One store.** Tables (Parquet), crawl state, configuration and run records live together in a Hugging Face dataset repository, or in a local folder.
+- **One store.** Tables (Parquet), crawl state, configuration and run records live together in an S3-compatible bucket (`CRAWLER_S3_*`, e.g. Backblaze B2), a Hugging Face dataset repository, or a local folder. A bucket takes one file at a time, so every upload sends the files that point to others last.
 
 ## Run it
 
@@ -101,7 +101,7 @@ From engine 0.11.0, with `CRAWLER_RAW_REMOTE` set to an rclone remote path (`nam
 
 Crawl state (`state/`) holds the queue, lines, hosts (with when their sitemaps were last read and their `Crawl-delay`), what each URL last served (`url_hashes.parquet`: 64-bit keys), when each watched page was last read (with its re-reads, how many changed and the hours between them), the set of stored body hashes and Jev spend.
 
-The queue (`state/queue/`) is kept on disk so a run's memory does not grow with it: queued entries in bucket files sorted by group (a line, a host and a seed), every other URL it has known as a 64-bit key in `seen.parquet`, the few entries kept whole (retries, unparseable links, fetched starting URLs) in `kept.parquet`, and `manifest.json`, written last. A run loads only the best-ranked groups and a random sample of the rest, more as it needs them; a link into a group left on disk is appended to it unread. A group keeps at most 1,000 entries and the queue 5 million; what is cut is counted in the run record and can be recovered from the `links` table. A store with only the older `frontier.parquet` and `url_state.parquet` is read from those once; they are left in place.
+The queue (`state/queue/`) is kept on disk so a run's memory does not grow with it: queued entries in bucket files sorted by group (a line, a host and a seed), every other URL it has known as a 64-bit key in `seen.parquet`, the few entries kept whole (retries, unparseable links, fetched starting URLs) in `kept.parquet`, and `manifest.json`, written last. Each save writes its files under new names (`b007-<tag>.parquet`) that the manifest lists, so a run that dies mid-upload leaves the previous queue whole; a load removes the files its manifest does not name. A run loads only the best-ranked groups and a random sample of the rest, more as it needs them; a link into a group left on disk is appended to it unread. A group keeps at most 1,000 entries and the queue 5 million; what is cut is counted in the run record and can be recovered from the `links` table. A store with only the older `frontier.parquet` and `url_state.parquet` is read from those once; they are left in place.
 
 ## Logs
 

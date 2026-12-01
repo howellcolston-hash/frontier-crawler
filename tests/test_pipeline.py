@@ -359,6 +359,90 @@ def test_hub_store_tries_a_failed_commit_again(tmp_path: Path, monkeypatch: pyte
         HubStore("owner/repo", "token", api=FlakyApi(3)).put_many([(a, "state/a")], "final")
 
 
+
+def test_hub_store_deletes_in_one_commit_only_files_it_holds(tmp_path: Path) -> None:
+    class Entry:
+        def __init__(self, path: str) -> None:
+            self.path, self.size = path, 1
+
+    class FakeApi:
+        def __init__(self) -> None:
+            self.commits: List[Dict[str, Any]] = []
+
+        def list_repo_tree(self, **kwargs: Any) -> List[Entry]:
+            return [Entry(p) for p in ("state/queue/a", "state/queue/b") if p.startswith(kwargs["path_in_repo"])]
+
+        def create_commit(self, **kwargs: Any) -> None:
+            self.commits.append(kwargs)
+
+    api = FakeApi()
+    store = HubStore("owner/repo", "token", api=api)
+    store.delete(["state/queue/a", "state/queue/gone"], "queue")
+    store.delete(["state/queue/gone"], "queue")   # nothing held: no commit
+    (commit,) = api.commits
+    assert [op.path_in_repo for op in commit["operations"]] == ["state/queue/a"] and commit["commit_message"] == "queue"
+
+
+def test_s3_store_puts_gets_lists_and_deletes(tmp_path: Path) -> None:
+    from pyarrow import fs as pafs
+
+    from frontier_crawler.storage.store import S3Store
+
+    (tmp_path / "root").mkdir()
+    store = S3Store("bkt", fs=pafs.SubTreeFileSystem(str(tmp_path / "root"), pafs.LocalFileSystem()))
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.write_bytes(b"1")
+    b.write_bytes(b"22")
+    store.put_many([(a, "x/y/a"), (b, "x/b")], "m")
+    assert store.list("x") == ["x/b", "x/y/a"] and store.list("x/") == ["x/b", "x/y/a"] and store.list("nothing") == []
+    assert store.get("x/b", tmp_path / "out" / "b") and (tmp_path / "out" / "b").read_bytes() == b"22"
+    assert not store.get("x/missing", tmp_path / "out" / "m") and not (tmp_path / "out" / "m").exists()
+    store.delete(["x/b", "x/never"], "m")
+    assert store.list("x") == ["x/y/a"]
+    with pytest.raises(ValueError):
+        store.put_many([(a, "../a")], "m")
+
+
+def test_s3_store_tries_an_upload_again_and_its_error_names_only_the_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from pyarrow import fs as pafs
+
+    from frontier_crawler.storage import store as store_module
+
+    class Flaky:   # the part of a pyarrow filesystem an upload uses, failing its first uploads
+        type_name = "flaky"
+
+        def __init__(self, failures: int) -> None:
+            self.failures, self.inner = failures, pafs.SubTreeFileSystem(str(tmp_path / "root"), pafs.LocalFileSystem())
+
+        def create_dir(self, path: str, recursive: bool) -> None:
+            self.inner.create_dir(path, recursive=recursive)
+
+        def open_output_stream(self, path: str) -> Any:
+            if self.failures:
+                self.failures -= 1
+                raise OSError("AWS error at s3.secret-region.example for bucket bkt, key state/lanes/x/seed-name")
+            return self.inner.open_output_stream(path)
+
+    (tmp_path / "root").mkdir()
+    waits: List[float] = []
+    monkeypatch.setattr(store_module.time, "sleep", waits.append)
+    a = tmp_path / "a"
+    a.write_bytes(b"1")
+    store_module.S3Store("bkt", fs=Flaky(2)).put_many([(a, "state/x")], "final")
+    assert waits == [5.0, 10.0] and (tmp_path / "root" / "bkt" / "state" / "x").read_bytes() == b"1"
+    with pytest.raises(OSError) as failed:
+        store_module.S3Store("bkt", fs=Flaky(3)).put_many([(a, "state/lanes/x/seed-name")], "final")
+    assert str(failed.value) == "store: upload failed under state/ (OSError)"
+
+
+def test_s3_store_reads_the_region_from_a_b2_endpoint() -> None:
+    from frontier_crawler.storage.store import S3Store
+
+    store = S3Store("bkt", endpoint="https://s3.us-west-004.backblazeb2.com", key_id="k", secret="s")
+    assert store._fs.region == "us-west-004"
+    with pytest.raises(ValueError):
+        S3Store("bkt", endpoint="https://s3.us-west-004.backblazeb2.com")
+
 # ---------------------------------------------------------------- Jev
 
 def test_jev_request_and_reply_follow_the_documented_shape() -> None:

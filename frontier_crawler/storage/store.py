@@ -1,9 +1,13 @@
-"""Where engine files live. Two stores with one interface: a local directory, and a Hugging Face dataset repo.
+"""Where engine files live. Three stores with one interface: a local directory, a Hugging Face dataset repo, and an
+S3-compatible bucket (Backblaze B2).
 
 Input contract:
-    store.put_many([(local_path, remote_path), ...], message)   upload or copy, all or nothing per call (a Hub commit is tried 3 times)
+    store.put_many([(local_path, remote_path), ...], message)   upload or copy. Hub: all or nothing per call (a commit is tried
+                                                                3 times). S3: one file at a time in the order given (each tried
+                                                                3 times), so callers list files that point to others last
     store.get(remote_path, local_path) -> bool                  False when the remote file does not exist
     store.list(prefix) -> list of remote paths under that folder
+    store.delete([remote_path, ...], message)                   remove files; a missing one is no error
 Remote paths are POSIX, relative, and never start with a slash.
 A Hugging Face call is one commit per put_many, so callers batch files (a repo slows after a few thousand commits).
 LaneStore(store, lane) is the same store with the crawl state (state/) moved to state/lanes/<lane>/.
@@ -33,6 +37,8 @@ class Store(Protocol):
     def get(self, remote: str, local: Path) -> bool: ...
 
     def list(self, prefix: str) -> List[str]: ...
+
+    def delete(self, remotes: Sequence[str], message: str) -> None: ...
 
 
 class LocalStore:
@@ -67,6 +73,10 @@ class LocalStore:
             for path in base.rglob("*")
             if path.is_file() and not path.name.startswith(".")
         )
+
+    def delete(self, remotes: Sequence[str], message: str = "") -> None:
+        for remote in remotes:
+            (self._root / _check(remote)).unlink(missing_ok=True)
 
 
 class HubStore:
@@ -141,6 +151,102 @@ class HubStore:
         # Folders have no size attribute. Only files are returned.
         return sorted(entry.path for entry in entries if getattr(entry, "size", None) is not None)
 
+    def delete(self, remotes: Sequence[str], message: str = "") -> None:
+        from huggingface_hub import CommitOperationDelete
+
+        held = {path for folder in {_check(r).rsplit("/", 1)[0] for r in remotes} for path in self.list(folder)}
+        operations = [CommitOperationDelete(path_in_repo=remote) for remote in remotes if remote in held]
+        if operations:
+            self._api.create_commit(repo_id=self._repo_id, repo_type="dataset", operations=operations,
+                                    commit_message=message or "engine: delete files")
+
+
+class S3Store:
+    """An S3-compatible bucket, through pyarrow's filesystem (no other dependency). The keys come from the caller, never from
+    a file or a URL. Errors name the operation and the top folder only: the endpoint, the bucket and the rest of a path stay
+    out of logs.
+    shortcut: the region is read from a B2-style endpoint (s3.<region>.backblazeb2.com); pass region for any other."""
+
+    def __init__(self, bucket: str, fs: Optional[Any] = None, *, endpoint: str = "", key_id: str = "", secret: str = "",
+                 region: str = "") -> None:
+        if not bucket:
+            raise ValueError("bucket is required")
+        if fs is None:
+            from urllib.parse import urlparse
+
+            from pyarrow import fs as pafs
+
+            if not (endpoint and key_id and secret):
+                raise ValueError("endpoint, key_id and secret are required")
+            url = urlparse(endpoint if "://" in endpoint else f"https://{endpoint}")
+            host = url.netloc
+            region = region or (host.split(".")[1] if host.startswith("s3.") and host.count(".") >= 2 else "us-east-1")
+            fs = pafs.S3FileSystem(access_key=key_id, secret_key=secret, endpoint_override=host, scheme=url.scheme,
+                                   region=region)
+        self._fs, self._bucket = fs, bucket.strip("/")
+
+    def _path(self, remote: str) -> str:
+        return f"{self._bucket}/{_check(remote)}"
+
+    def _fail(self, what: str, remote: str, exc: BaseException) -> OSError:
+        return OSError(f"store: {what} failed under {remote.split('/', 1)[0]}/ ({type(exc).__name__})")
+
+    def put_many(self, files: Sequence[Tuple[Path, str]], message: str = "") -> None:
+        for local, remote in files:
+            path = self._path(remote)
+            for attempt in range(COMMIT_TRIES):
+                try:
+                    if self._fs.type_name != "s3":   # a local or mock filesystem (tests) needs the folder; S3 has none
+                        self._fs.create_dir(path.rsplit("/", 1)[0], recursive=True)
+                    # shortcut: pyarrow has no abort, so a copy that fails midway is closed and may leave a cut file under
+                    # this name until a retry overwrites it; a cut Parquet file fails loudly on read (no footer). Upgrade to
+                    # boto3's abort_multipart_upload if one is ever seen.
+                    with open(local, "rb") as source, self._fs.open_output_stream(path) as target:
+                        shutil.copyfileobj(source, target, 1 << 23)
+                    break
+                except OSError as exc:
+                    # The final upload carries the run's state: one transient error must not lose it.
+                    if attempt == COMMIT_TRIES - 1:
+                        raise self._fail("upload", remote, exc) from None
+                    time.sleep(COMMIT_BACKOFF_S * 2 ** attempt)
+
+    def get(self, remote: str, local: Path) -> bool:
+        local = Path(local)
+        local.parent.mkdir(parents=True, exist_ok=True)
+        tmp = local.with_name(f".{local.name}.tmp-{os.getpid()}")
+        try:
+            with self._fs.open_input_stream(self._path(remote)) as source, open(tmp, "wb") as target:
+                shutil.copyfileobj(source, target, 1 << 23)
+        except FileNotFoundError:
+            tmp.unlink(missing_ok=True)
+            return False
+        except OSError as exc:
+            tmp.unlink(missing_ok=True)
+            raise self._fail("download", remote, exc) from None
+        os.replace(tmp, local)
+        return True
+
+    def list(self, prefix: str) -> List[str]:
+        from pyarrow import fs as pafs
+
+        base = self._path(prefix.rstrip("/"))
+        try:
+            infos = self._fs.get_file_info(pafs.FileSelector(base, recursive=True, allow_not_found=True))
+        except OSError as exc:
+            raise self._fail("list", prefix, exc) from None
+        cut = len(self._bucket) + 1
+        return sorted(info.path[cut:] for info in infos if info.type == pafs.FileType.File)
+
+    def delete(self, remotes: Sequence[str], message: str = "") -> None:
+        # On B2 a delete by name hides the newest version; the bucket's lifecycle rule removes hidden versions a day later.
+        for remote in remotes:
+            try:
+                self._fs.delete_file(self._path(remote))
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                raise self._fail("delete", remote, exc) from None
+
 
 class LaneStore:
     """A store whose crawl state (state/...) lives under state/lanes/<lane>/, so a lane's crawl (`crawl --lane`, on another
@@ -160,6 +266,9 @@ class LaneStore:
 
     def get(self, remote: str, local: Path) -> bool:
         return self._store.get(self._map(remote), local)
+
+    def delete(self, remotes: Sequence[str], message: str = "") -> None:
+        self._store.delete([self._map(remote) for remote in remotes], message)
 
     def list(self, prefix: str) -> List[str]:
         mapped = self._map(prefix.rstrip("/") + "/").rstrip("/")

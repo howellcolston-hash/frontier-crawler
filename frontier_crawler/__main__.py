@@ -8,8 +8,11 @@
     python -m frontier_crawler body SHA256 [--out FILE]     write one stored body from the bodies table or cold tier (to stdout without --out)
 
 Environment:
-    HF_TOKEN, CRAWLER_HF_REPO    Hugging Face dataset repo that holds everything: tables, crawl state, configuration, run records.
-                                 Without both, the folder CRAWLER_DATA_DIR (default ./data) is used instead.
+    CRAWLER_S3_BUCKET, CRAWLER_S3_ENDPOINT, CRAWLER_S3_KEY_ID, CRAWLER_S3_SECRET
+                                 an S3-compatible bucket (Backblaze B2) that holds everything: tables, crawl state, configuration,
+                                 run records. Used when CRAWLER_S3_BUCKET is set.
+    HF_TOKEN, CRAWLER_HF_REPO    otherwise a Hugging Face dataset repo, the same way. Without either, the folder CRAWLER_DATA_DIR
+                                 (default ./data) is used instead.
     JEV_API_KEY                  Jev key. Without it documents are stored and left pending.
     CRAWLER_JEV_MONTHLY_USD      safety ceiling on Jev spend per month in USD (default 10). Counted per lane: a crawl --lane
                                  keeps its own spend, so the main crawl and each lane may each spend up to it.
@@ -55,13 +58,17 @@ from frontier_crawler.judge.jev import JevClient
 from frontier_crawler.pipeline import PDF_BODIES, Engine, utc_now
 from frontier_crawler.storage.cold import ColdTier
 from frontier_crawler.storage.shards import bodies_of
-from frontier_crawler.storage.store import HubStore, LaneStore, LocalStore, Store
+from frontier_crawler.storage.store import HubStore, LaneStore, LocalStore, S3Store, Store
 
 # PROVISIONAL. A stop against a runaway, set well above expected use, not a tuned budget.
 DEFAULT_MONTHLY_USD = 10.0
 
 
 def open_store() -> Store:
+    bucket = os.environ.get("CRAWLER_S3_BUCKET", "")
+    if bucket:
+        return S3Store(bucket, endpoint=os.environ.get("CRAWLER_S3_ENDPOINT", ""), key_id=os.environ.get("CRAWLER_S3_KEY_ID", ""),
+                       secret=os.environ.get("CRAWLER_S3_SECRET", ""))
     token, repo = os.environ.get("HF_TOKEN", ""), os.environ.get("CRAWLER_HF_REPO", "")
     if token and repo:
         return HubStore(repo, token)
