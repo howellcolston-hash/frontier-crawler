@@ -1,10 +1,12 @@
 """The crawl queue on disk, so a run holds in memory only the part of it the run will use.
 
-    state/queue/manifest.json         {"version": 1, "buckets": B, "rows": [rows per bucket], "dropped": {status: count}}
-    state/queue/b000.parquet ...      the queued entries, one file per bucket of groups (a group: line, host, seed)
-    state/queue/seen.parquet          the 64-bit key (storage.state.url_key) of every URL the queue has known, sorted
-    state/queue/kept.parquet          entries kept whole that are not queued: retries, unparseable links, fetched starting URLs
-    state/queue/host_lines.parquet    host -> the line covering it
+    state/queue/manifest.json         {"version": 2, "buckets": B, "rows": [rows per bucket], "dropped": {status: count},
+                                       "files": {name: stored file name}}
+    state/queue/b000-<tag>.parquet    the queued entries, one file per bucket of groups (a group: line, host, seed)
+    state/queue/seen-<tag>.parquet    the 64-bit key (storage.state.url_key) of every URL the queue has known, sorted
+    state/queue/kept-<tag>.parquet    entries kept whole that are not queued: retries, unparseable links, fetched starting URLs
+    state/queue/host_lines-<tag>.parquet  host -> the line covering it
+<tag> is the save's UTC time and a random part (20261201T120000Z-1a2b3c4d); version 1 had no tag.
 
 A group's bucket is its 64-bit key mod B. Each bucket file is sorted by group and, within one, best first (static score down,
 then url), in row groups of ROW_GROUP rows, so a group is rows [start, start + count) of its bucket and its best n are read
@@ -15,8 +17,11 @@ queued twice. "dropped" counts those by status, so count("fetched") still adds u
 
 Crash-safe without a multi-file commit: every file a save writes gets a new name (b007-<tag>.parquet, seen-<tag>.parquet ...),
 manifest.json (version 2) lists the names, and the manifest goes up last, so until it lands the store's manifest still names
-the previous, complete files (an S3 store uploads one file at a time). A load removes the queue files its manifest does not
-name: an earlier state's, or those of a run that died before its manifest. A version 1 manifest (fixed names) is read as is. A store holding only the older state/frontier.parquet
+the previous, complete files (an S3 store uploads one file at a time). The other state files (hosts, lines, url and body
+hashes) go up just before it; a run that dies between them and the manifest costs only refetches of pages the old queue
+still holds, recorded as unchanged. A load removes the queue files its manifest does not name and whose tag is older than
+PRUNE_AFTER_H (an earlier state's, or a dead run's), so a loader beside a running crawl never removes that crawl's fresh
+files. A version 1 manifest (fixed names) is read as is; engine 0.12.0 cannot read version 2. A store holding only the older state/frontier.parquet
 (every URL, any status, one row each) is read from that, streamed in batches, and the new layout is written by that run's
 save; the older file is left in place.
 """
@@ -24,7 +29,9 @@ save; the older file is left in place.
 from __future__ import annotations
 
 import bisect
+import datetime as dt
 import json
+import math
 import secrets
 from array import array
 from collections import Counter
@@ -46,6 +53,7 @@ SEEN_PATH = f"{QUEUE_DIR}/seen.parquet"
 KEPT_PATH = f"{QUEUE_DIR}/kept.parquet"
 HOST_LINES_PATH = f"{QUEUE_DIR}/host_lines.parquet"
 OLD_FRONTIER_PATH = "state/frontier.parquet"
+PRUNE_AFTER_H = 6.0    # PROVISIONAL: an unnamed queue file younger than this may be a running crawl's; longer than any crawl job
 
 _TS = pa.timestamp("us", tz="UTC")
 ENTRY_SCHEMA = pa.schema(
@@ -127,6 +135,16 @@ def _runs(table: pa.Table) -> Tuple[List[int], List[int]]:
     return starts, [b - a for a, b in zip(starts, starts[1:] + [n])]
 
 
+def _saved_hours_ago(remote: str) -> float:
+    """Hours since the save that wrote a queue file, from the time in its tag; infinite for an untagged (version 1) name."""
+    parts = remote.rsplit("/", 1)[-1].split("-")
+    try:
+        saved = dt.datetime.strptime(parts[1], "%Y%m%dT%H%M%SZ").replace(tzinfo=dt.timezone.utc)
+    except (IndexError, ValueError):
+        return math.inf
+    return (dt.datetime.now(dt.timezone.utc) - saved).total_seconds() / 3600
+
+
 def _named(version: int, files: Dict[str, str], name: str) -> str:
     """The stored file name of one of the queue's files (b007, seen, kept, host_lines)."""
     return files[name] if version >= 2 else f"{name}.parquet"
@@ -174,9 +192,11 @@ class QueueFiles:
                 if not store.get(f"{QUEUE_DIR}/{files.names[local.stem]}", local):
                     raise RuntimeError("the queue manifest has no matching state file")
                 got.append(local)
-            # Files the manifest does not name: an earlier state's, or a dead run's. One crawl of a lane runs at a time.
+            # Files the manifest does not name: an earlier state's, or a dead run's, once old enough not to be a running crawl's.
             named = {f"{QUEUE_DIR}/{name}" for name in files.names.values()} | {MANIFEST_PATH}
-            store.delete([remote for remote in store.list(QUEUE_DIR) if remote not in named], "queue: files of earlier states")
+            stale = [remote for remote in store.list(QUEUE_DIR) if remote not in named and _saved_hours_ago(remote) >= PRUNE_AFTER_H]
+            if stale:
+                store.delete(stale, "queue: files of earlier states")
             files.seen = read_u64(got[-3], ("h",))[0]
             files.kept = pq.read_table(got[-2]).to_pylist()
             files.host_line = dict(zip(*(pq.read_table(got[-1]).column(name).to_pylist() for name in ("host", "line_id"))))
@@ -275,7 +295,7 @@ class QueueFiles:
         folder.mkdir(parents=True, exist_ok=True)
         files: List[Tuple[Path, str]] = []
         rows, cut = list(self.rows), 0
-        tag = secrets.token_hex(4)
+        tag = f"{dt.datetime.now(dt.timezone.utc):%Y%m%dT%H%M%SZ}-{secrets.token_hex(4)}"
         names = {name: stored for name, stored in self.names.items() if name.startswith("b")}
         for bucket in range(self.buckets):
             if not adds.get(bucket) and not drops.get(bucket) and not (self.migrated and self.rows[bucket]):

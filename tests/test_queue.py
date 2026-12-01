@@ -416,13 +416,14 @@ def test_a_starting_url_known_from_another_line_is_fetched_once_as_its_seeds(tmp
     assert fourth.seed_urls_reread == 1 and fourth.entry("https://a.test/x")["hops"] == 0 and fourth.entry("https://a.test/x")["status"] == "queued"
 
 
-def test_each_save_names_new_files_the_manifest_goes_last_and_a_load_removes_the_rest(tmp_path: Path) -> None:
+def test_each_save_names_new_files_the_manifest_goes_last_and_a_load_removes_the_rest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """An S3 store uploads one file at a time: a run that dies before its manifest must leave the previous queue whole."""
     frontier, seeds = _two_sites()
     store = LocalStore(tmp_path / "store")
     first = frontier.save(tmp_path / "w1")
     queue_files = [remote for _, remote in first if remote.startswith("state/queue/")]
-    assert queue_files[-1] == "state/queue/manifest.json" and all(remote == queue_files[-1] or "-" in remote for remote in queue_files)
+    assert queue_files[-1] == "state/queue/manifest.json" and all(
+        remote == queue_files[-1] or queue_module._saved_hours_ago(remote) < 1 for remote in queue_files)
     store.put_many(first, "state")
     loaded = Frontier.load(store, tmp_path / "r1")
     entry = loaded.take(seeds, NOW.date())
@@ -430,8 +431,12 @@ def test_each_save_names_new_files_the_manifest_goes_last_and_a_load_removes_the
     queued = loaded.count("queued")
     second = loaded.save(tmp_path / "w2")
     store.put_many([f for f in second if f[1] != "state/queue/manifest.json"], "state")   # dies before the manifest
-    again = Frontier.load(store, tmp_path / "r2")   # the old manifest's files, whole; the dead run's are removed
-    assert again.count("queued") == frontier.count("queued") == 340
+    dead = sorted(set(store.list("state/queue")) - set(queue_files))
+    again = Frontier.load(store, tmp_path / "r2")   # the old manifest's files, whole; the dead run's are kept while fresh
+    assert again.count("queued") == frontier.count("queued") == 340 and dead
+    assert sorted(store.list("state/queue")) == sorted(queue_files + dead)
+    monkeypatch.setattr(queue_module, "PRUNE_AFTER_H", 0.0)   # once old enough, a load removes them
+    Frontier.load(store, tmp_path / "r2b")
     assert sorted(store.list("state/queue")) == sorted(queue_files)
     store.put_many(second, "state")
     third = Frontier.load(store, tmp_path / "r3")

@@ -360,7 +360,30 @@ def test_hub_store_tries_a_failed_commit_again(tmp_path: Path, monkeypatch: pyte
 
 
 
-def test_s3_store_puts_gets_lists_opens_and_deletes(tmp_path: Path) -> None:
+def test_hub_store_deletes_in_one_commit_only_files_it_holds(tmp_path: Path) -> None:
+    class Entry:
+        def __init__(self, path: str) -> None:
+            self.path, self.size = path, 1
+
+    class FakeApi:
+        def __init__(self) -> None:
+            self.commits: List[Dict[str, Any]] = []
+
+        def list_repo_tree(self, **kwargs: Any) -> List[Entry]:
+            return [Entry(p) for p in ("state/queue/a", "state/queue/b") if p.startswith(kwargs["path_in_repo"])]
+
+        def create_commit(self, **kwargs: Any) -> None:
+            self.commits.append(kwargs)
+
+    api = FakeApi()
+    store = HubStore("owner/repo", "token", api=api)
+    store.delete(["state/queue/a", "state/queue/gone"], "queue")
+    store.delete(["state/queue/gone"], "queue")   # nothing held: no commit
+    (commit,) = api.commits
+    assert [op.path_in_repo for op in commit["operations"]] == ["state/queue/a"] and commit["commit_message"] == "queue"
+
+
+def test_s3_store_puts_gets_lists_and_deletes(tmp_path: Path) -> None:
     from pyarrow import fs as pafs
 
     from frontier_crawler.storage.store import S3Store
@@ -374,8 +397,6 @@ def test_s3_store_puts_gets_lists_opens_and_deletes(tmp_path: Path) -> None:
     assert store.list("x") == ["x/b", "x/y/a"] and store.list("x/") == ["x/b", "x/y/a"] and store.list("nothing") == []
     assert store.get("x/b", tmp_path / "out" / "b") and (tmp_path / "out" / "b").read_bytes() == b"22"
     assert not store.get("x/missing", tmp_path / "out" / "m") and not (tmp_path / "out" / "m").exists()
-    with store.open("x/y/a") as handle:
-        assert handle.read() == b"1"
     store.delete(["x/b", "x/never"], "m")
     assert store.list("x") == ["x/y/a"]
     with pytest.raises(ValueError):

@@ -198,6 +198,9 @@ class S3Store:
                 try:
                     if self._fs.type_name != "s3":   # a local or mock filesystem (tests) needs the folder; S3 has none
                         self._fs.create_dir(path.rsplit("/", 1)[0], recursive=True)
+                    # shortcut: pyarrow has no abort, so a copy that fails midway is closed and may leave a cut file under
+                    # this name until a retry overwrites it; a cut Parquet file fails loudly on read (no footer). Upgrade to
+                    # boto3's abort_multipart_upload if one is ever seen.
                     with open(local, "rb") as source, self._fs.open_output_stream(path) as target:
                         shutil.copyfileobj(source, target, 1 << 23)
                     break
@@ -223,13 +226,6 @@ class S3Store:
         os.replace(tmp, local)
         return True
 
-    def open(self, remote: str) -> Any:
-        """A seekable file for reading by byte ranges (pyarrow reads only the columns and row groups it needs)."""
-        try:
-            return self._fs.open_input_file(self._path(remote))
-        except OSError as exc:
-            raise self._fail("open", remote, exc) from None
-
     def list(self, prefix: str) -> List[str]:
         from pyarrow import fs as pafs
 
@@ -242,6 +238,7 @@ class S3Store:
         return sorted(info.path[cut:] for info in infos if info.type == pafs.FileType.File)
 
     def delete(self, remotes: Sequence[str], message: str = "") -> None:
+        # On B2 a delete by name hides the newest version; the bucket's lifecycle rule removes hidden versions a day later.
         for remote in remotes:
             try:
                 self._fs.delete_file(self._path(remote))
