@@ -77,6 +77,12 @@ jobs:
         id: run
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          # The database: the B2 bucket once the repository variable HORIZON_STORE is b2 (horizon-data docs/storage-v2.md).
+          HORIZON_STORE: ${{ vars.HORIZON_STORE }}
+          B2_S3_ENDPOINT: ${{ secrets.B2_S3_ENDPOINT }}
+          B2_BUCKET: ${{ secrets.B2_BUCKET }}
+          B2_KEY_ID: ${{ secrets.B2_KEY_ID }}
+          B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
           JEV_API_KEY: ${{ secrets.JEV_API_KEY }}
           # rclone reads the remote horizon_drive from these variables. Read only: nothing here writes raw.
           RCLONE_CONFIG_HORIZON_DRIVE_TYPE: drive

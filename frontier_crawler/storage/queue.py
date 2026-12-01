@@ -13,8 +13,10 @@ rewrites a bucket whole, so it never holds more than 1/B of the queue, and a buc
 rewritten nor uploaded. Every other URL ever known is only its key in the seen set: 8 bytes, and enough that no page is
 queued twice. "dropped" counts those by status, so count("fetched") still adds up.
 
-Atomic: a run writes every file in its final commit (one Hub commit); until then the store holds the previous state. The
-local store, for tests and runs without the Hub, copies file by file. A store holding only the older state/frontier.parquet
+Crash-safe without a multi-file commit: every file a save writes gets a new name (b007-<tag>.parquet, seen-<tag>.parquet ...),
+manifest.json (version 2) lists the names, and the manifest goes up last, so until it lands the store's manifest still names
+the previous, complete files (an S3 store uploads one file at a time). A load removes the queue files its manifest does not
+name: an earlier state's, or those of a run that died before its manifest. A version 1 manifest (fixed names) is read as is. A store holding only the older state/frontier.parquet
 (every URL, any status, one row each) is read from that, streamed in batches, and the new layout is written by that run's
 save; the older file is left in place.
 """
@@ -23,6 +25,7 @@ from __future__ import annotations
 
 import bisect
 import json
+import secrets
 from array import array
 from collections import Counter
 from pathlib import Path
@@ -124,6 +127,11 @@ def _runs(table: pa.Table) -> Tuple[List[int], List[int]]:
     return starts, [b - a for a, b in zip(starts, starts[1:] + [n])]
 
 
+def _named(version: int, files: Dict[str, str], name: str) -> str:
+    """The stored file name of one of the queue's files (b007, seen, kept, host_lines)."""
+    return files[name] if version >= 2 else f"{name}.parquet"
+
+
 class QueueFiles:
     """This run's copy of the queue's files, and writing the next one."""
 
@@ -138,6 +146,7 @@ class QueueFiles:
         self.dropped: Dict[str, int] = {}
         self.bytes_in = 0
         self.migrated = False
+        self.names: Dict[str, str] = {}   # stored file name of each queue file, by b007, seen, kept, host_lines
 
     def path(self, bucket: int) -> Path:
         return self.local / f"b{bucket:03d}.parquet"   # type: ignore[operator]
@@ -148,19 +157,26 @@ class QueueFiles:
         manifest = files.local / "manifest.json"   # type: ignore[operator]
         if store.get(MANIFEST_PATH, manifest):
             data = json.loads(manifest.read_text(encoding="utf-8"))
-            if data.get("version") != 1:
+            version = data.get("version")
+            if version not in (1, 2):
                 raise ValueError("unknown queue version")
             files.buckets, files.rows, files.dropped = data["buckets"], data["rows"], data["dropped"]
+            names = ([f"b{b:03d}" for b, rows in enumerate(files.rows) if rows]
+                     + [remote.rsplit("/", 1)[1][:-len(".parquet")] for remote in (SEEN_PATH, KEPT_PATH, HOST_LINES_PATH)])
+            files.names = {name: _named(version, data.get("files", {}), name) for name in names}
             got = [manifest]
             for bucket, rows in enumerate(files.rows):
-                if rows and not store.get(f"{QUEUE_DIR}/{files.path(bucket).name}", files.path(bucket)):
+                if rows and not store.get(f"{QUEUE_DIR}/{files.names[f'b{bucket:03d}']}", files.path(bucket)):
                     raise RuntimeError("the queue manifest names a bucket file the store lacks")   # never pass over a lost queue
                 got += [files.path(bucket)] if rows else []
             for remote in (SEEN_PATH, KEPT_PATH, HOST_LINES_PATH):
                 local = files.local / remote.rsplit("/", 1)[1]   # type: ignore[operator]
-                if not store.get(remote, local):
+                if not store.get(f"{QUEUE_DIR}/{files.names[local.stem]}", local):
                     raise RuntimeError("the queue manifest has no matching state file")
                 got.append(local)
+            # Files the manifest does not name: an earlier state's, or a dead run's. One crawl of a lane runs at a time.
+            named = {f"{QUEUE_DIR}/{name}" for name in files.names.values()} | {MANIFEST_PATH}
+            store.delete([remote for remote in store.list(QUEUE_DIR) if remote not in named], "queue: files of earlier states")
             files.seen = read_u64(got[-3], ("h",))[0]
             files.kept = pq.read_table(got[-2]).to_pylist()
             files.host_line = dict(zip(*(pq.read_table(got[-1]).column(name).to_pylist() for name in ("host", "line_id"))))
@@ -259,6 +275,8 @@ class QueueFiles:
         folder.mkdir(parents=True, exist_ok=True)
         files: List[Tuple[Path, str]] = []
         rows, cut = list(self.rows), 0
+        tag = secrets.token_hex(4)
+        names = {name: stored for name, stored in self.names.items() if name.startswith("b")}
         for bucket in range(self.buckets):
             if not adds.get(bucket) and not drops.get(bucket) and not (self.migrated and self.rows[bucket]):
                 continue   # unchanged, and in the store already
@@ -272,17 +290,22 @@ class QueueFiles:
             parts.append(_table(adds.get(bucket, [])))
             table, gone = _sorted(pa.concat_tables(parts), cap, self.decay)
             cut += gone
-            local = folder / f"b{bucket:03d}.parquet"
+            local = folder / f"b{bucket:03d}-{tag}.parquet"
             pq.write_table(table, local, compression="zstd", row_group_size=ROW_GROUP)
             files.append((local, f"{QUEUE_DIR}/{local.name}"))
             rows[bucket] = table.num_rows
+            names[f"b{bucket:03d}"] = local.name
+        names = {name: stored for name, stored in names.items() if rows[int(name[1:])]}   # an emptied bucket has no file
+        names.update({name: f"{name}-{tag}.parquet" for name in ("seen", "kept", "host_lines")})
         keys = unique_sorted(pa.concat_arrays([u64(self.seen), pa.array([url_key(url) for url in urls], pa.uint64())]))
-        write_u64(folder / "seen.parquet", {"h": keys}, "h")
-        pq.write_table(_table(kept_rows), folder / "kept.parquet", compression="zstd")
+        write_u64(folder / names["seen"], {"h": keys}, "h")
+        pq.write_table(_table(kept_rows), folder / names["kept"], compression="zstd")
         lines = sorted(host_line.items())
         pq.write_table(pa.table({"host": [h for h, _ in lines], "line_id": [l for _, l in lines]}, schema=_HOST_LINES_SCHEMA),
-                       folder / "host_lines.parquet", compression="zstd")
-        (folder / "manifest.json").write_text(json.dumps({"version": 1, "buckets": self.buckets, "rows": rows, "dropped": dropped},
-                                                        sort_keys=True) + "\n", encoding="utf-8")
-        files += [(folder / remote.rsplit("/", 1)[1], remote) for remote in (SEEN_PATH, KEPT_PATH, HOST_LINES_PATH, MANIFEST_PATH)]
+                       folder / names["host_lines"], compression="zstd")
+        (folder / "manifest.json").write_text(json.dumps({"version": 2, "buckets": self.buckets, "rows": rows, "dropped": dropped,
+                                                         "files": names}, sort_keys=True) + "\n", encoding="utf-8")
+        # The manifest last: until it lands, the store's manifest names the previous, complete files.
+        files += [(folder / names[name], f"{QUEUE_DIR}/{names[name]}") for name in ("seen", "kept", "host_lines")]
+        files.append((folder / "manifest.json", MANIFEST_PATH))
         return files, {"cut": cut, "rows": sum(rows), "seen": len(keys)}
