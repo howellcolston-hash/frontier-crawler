@@ -34,12 +34,14 @@ jobs:
       JEV_API_KEY: ${{ secrets.JEV_API_KEY }}
       CRAWLER_JEV_MONTHLY_USD: "20"   # PROVISIONAL: monthly ceiling for the judge, accrued through the month
       HF_HUB_DISABLE_PROGRESS_BARS: "1"
-      # Raw bodies on Google Drive (frontier_crawler/storage/cold.py), only when the Drive token secret exists: rclone reads the
-      # remote horizon_drive from these variables. Without the secret, rclone is not installed and bodies go to the store.
+      # Raw bodies on Google Drive (frontier_crawler/storage/cold.py), only when the service account secret exists: rclone reads
+      # the remote horizon_drive from these variables. A service account writes into the shared drive HORIZON_SHARED_DRIVE, so the
+      # files never show in Colston's own Drive or Recent. Without the secret, rclone is not installed and bodies go to the store.
       RCLONE_CONFIG_HORIZON_DRIVE_TYPE: drive
-      RCLONE_CONFIG_HORIZON_DRIVE_SCOPE: drive.file
-      RCLONE_CONFIG_HORIZON_DRIVE_TOKEN: ${{ secrets.RCLONE_CONFIG_HORIZON_DRIVE_TOKEN }}
-      CRAWLER_RAW_REMOTE: ${{ secrets.RCLONE_CONFIG_HORIZON_DRIVE_TOKEN != '' && 'horizon_drive:horizon-raw' || '' }}
+      RCLONE_CONFIG_HORIZON_DRIVE_SCOPE: drive
+      RCLONE_CONFIG_HORIZON_DRIVE_SERVICE_ACCOUNT_CREDENTIALS: ${{ secrets.HORIZON_DRIVE_SERVICE_ACCOUNT }}
+      RCLONE_CONFIG_HORIZON_DRIVE_TEAM_DRIVE: ${{ vars.HORIZON_SHARED_DRIVE }}
+      CRAWLER_RAW_REMOTE: ${{ secrets.HORIZON_DRIVE_SERVICE_ACCOUNT != '' && vars.HORIZON_SHARED_DRIVE != '' && 'horizon_drive:horizon-raw' || '' }}
       COMMAND: ${{ inputs.command || 'crawl' }}
       MAX_MINUTES: ${{ inputs.max_minutes || '85' }}
     steps:
@@ -52,7 +54,7 @@ jobs:
           cache: pip
       - run: python -m pip install -r requirements.txt
       - name: Install rclone
-        if: ${{ env.RCLONE_CONFIG_HORIZON_DRIVE_TOKEN != '' }}
+        if: ${{ env.CRAWLER_RAW_REMOTE != '' }}
         run: |
           # Pinned and checked: v1.76.0, its SHA-256 from downloads.rclone.org/v1.76.0/SHA256SUMS.
           curl -fsSL -o "$RUNNER_TEMP/rclone.zip" https://downloads.rclone.org/v1.76.0/rclone-v1.76.0-linux-amd64.zip
