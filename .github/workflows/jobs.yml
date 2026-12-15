@@ -42,8 +42,8 @@ concurrency:
 env:
   JOB: ${{ inputs.job }}
   # The collection and module jobs read raw bodies from Google Drive (docs/cold-storage.md in the private repository) when the
-  # Drive token secret exists. Only whether it exists is set here; the token goes to the Run step alone, like the other secrets.
-  HAS_DRIVE: ${{ secrets.RCLONE_CONFIG_HORIZON_DRIVE_TOKEN != '' }}
+  # service account secret and the shared drive exist. Only whether they exist is set here; the key goes to the Run step alone.
+  HAS_DRIVE: ${{ secrets.HORIZON_DRIVE_SERVICE_ACCOUNT != '' && vars.HORIZON_SHARED_DRIVE != '' }}
 jobs:
   collect:
     if: ${{ inputs.job == 'collect-daily' }}
@@ -86,8 +86,9 @@ jobs:
           JEV_API_KEY: ${{ secrets.JEV_API_KEY }}
           # rclone reads the remote horizon_drive from these variables. Read only: nothing here writes raw.
           RCLONE_CONFIG_HORIZON_DRIVE_TYPE: drive
-          RCLONE_CONFIG_HORIZON_DRIVE_SCOPE: drive.file
-          RCLONE_CONFIG_HORIZON_DRIVE_TOKEN: ${{ secrets.RCLONE_CONFIG_HORIZON_DRIVE_TOKEN }}
+          RCLONE_CONFIG_HORIZON_DRIVE_SCOPE: drive
+          RCLONE_CONFIG_HORIZON_DRIVE_SERVICE_ACCOUNT_CREDENTIALS: ${{ secrets.HORIZON_DRIVE_SERVICE_ACCOUNT }}
+          RCLONE_CONFIG_HORIZON_DRIVE_TEAM_DRIVE: ${{ vars.HORIZON_SHARED_DRIVE }}
           INDEX: ${{ matrix.i }}
         working-directory: hd
         run: bash scripts/bridge.sh "$JOB" $INDEX >"$RUNNER_TEMP/out.log" 2>&1
