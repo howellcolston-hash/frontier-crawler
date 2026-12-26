@@ -12,4 +12,4 @@ huggingface_hub>=0.30
 playwright>=1.45
 pytest>=8
 onnxruntime>=1.20  # the judge encoder (frontier_crawler/judge/encoder.py), on the CPU; brings numpy (~15 MB wheel)
-tokenizers>=0.20  # the encoder's tokenizer.json, without transformers or torch
+tokenizers>=0.20,<1  # 1.0 removed no_truncation and no_padding; the encoder's tokenizer.json, without transformers or torch
