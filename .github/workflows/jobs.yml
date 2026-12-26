@@ -23,7 +23,7 @@ on:
       maps:
         default: ""
       max:
-        default: "10"
+        default: "30"
       budget:
         description: "long: seconds (empty: its default)"
         default: ""
