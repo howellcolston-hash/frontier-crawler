@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
+import zipfile
 from typing import Any, Dict, List, Optional
 
 import httpx
@@ -274,6 +276,46 @@ def test_pdf_reading_stops_at_the_time_limit_and_says_so(monkeypatch: pytest.Mon
 def test_a_damaged_pdf_is_still_stored() -> None:
     result = _fetch(lambda request: httpx.Response(200, content=b"%PDF-1.4 broken", headers={"content-type": "application/pdf"}))
     assert result.raw_payload == b"%PDF-1.4 broken" and result.error_message.startswith("pdf not read")
+
+
+def _zip(files: Dict[str, bytes]) -> bytes:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, data in files.items():
+            z.writestr(name, data)
+    return out.getvalue()
+
+
+def test_a_signed_container_gives_the_text_of_its_pdfs() -> None:
+    body = _zip({"mimetype": b"application/vnd.etsi.asic-e+zip", "META-INF/signatures1.xml": b"<x/>", "report.pdf": PDF})
+    result = _fetch(lambda request: httpx.Response(200, content=body, headers={"content-type": "application/binary"}))
+    assert result.tier_used == "ARCHIVE" and result.raw_payload == body and result.error_message is None
+    assert "Gazette notice 0" in result.markdown_content and "META-INF" not in result.markdown_content
+
+
+def test_what_an_archive_holds_besides_readable_pdfs_is_noted(monkeypatch: pytest.MonkeyPatch) -> None:
+    text, note, _ = readers.archive_text(_zip({"a.pdf": PDF, "b.pdf": b"broken", "c.docx": b"x"}), 60)
+    assert "Company 2" in text and note.startswith("1 files other than PDFs not read; PDF 2 not read")
+    many = readers.archive_text(_zip({"a.pdf": PDF, **{f"{i}.pdf": b"x" for i in range(9)}}), 60)
+    assert "Company 2" in many[0] and many[1].endswith("and 6 more PDFs")
+    locked = bytearray(_zip({"good.pdf": PDF, "locked.pdf": PDF}))   # the second one's checksum is wrong
+    at = locked.rindex(b"PK\x01\x02") + 16
+    locked[at] ^= 1
+    text, note, _ = readers.archive_text(bytes(locked), 60)
+    assert "Company 2" in text and note.startswith("PDF 2 not read")
+    monkeypatch.setattr(readers, "MAX_ARCHIVE_BYTES", len(PDF) + 10)
+    assert readers.archive_text(_zip({"a.pdf": PDF, "b.pdf": PDF}), 60)[1] == "read the first 1 of 2 PDFs"
+
+
+def test_an_archive_without_pdfs_is_stored_without_text() -> None:
+    body = _zip({"word/document.xml": b"x" * 5000})
+    result = _fetch(lambda request: httpx.Response(200, content=body, headers={"content-type": "application/octet-stream"}))
+    assert result.markdown_content is None and result.raw_payload == body and result.error_message == "archive not read: no PDF among its 1 files"
+
+
+def test_a_pdf_served_as_another_type_is_read_as_one() -> None:
+    result = _fetch(lambda request: httpx.Response(200, content=PDF, headers={"content-type": "application/octet-stream"}))
+    assert result.tier_used == "PDF" and "Company 2" in result.markdown_content
 
 
 def test_the_etag_and_last_modified_headers_are_kept() -> None:

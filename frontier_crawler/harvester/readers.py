@@ -21,9 +21,11 @@ import codecs
 import datetime as dt
 import faulthandler
 import html as html_module
+import io
 import multiprocessing
 import re
 import time
+import zipfile
 import zlib
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
@@ -39,6 +41,7 @@ MARGIN_SECONDS = 30.0           # PROVISIONAL: past a reader's own time limit (P
 MAX_LINKS_PER_PAGE = 300        # PROVISIONAL: links kept from one page, in page order
 MAX_TITLE_CHARS = 300           # PROVISIONAL: a page title is cut to this many characters
 MAX_SITEMAP_BYTES = 50_000_000  # PROVISIONAL: a gzipped sitemap is read up to this size unpacked (the sitemap protocol's own limit)
+MAX_ARCHIVE_BYTES = 100_000_000  # PROVISIONAL: PDFs in one zip are read up to this size unpacked, together
 
 Links = Tuple[List[Tuple[str, str]], List[str]]
 
@@ -349,6 +352,41 @@ def pdf_text(body: bytes, seconds: float) -> Tuple[str, Optional[str], Optional[
         return "\n".join(parts), note, title
     finally:
         pdf.close()
+
+
+def is_archive(body: bytes) -> bool:
+    """A zip by its first bytes: also Office files and signed containers, whatever type the server gives them."""
+    return body[:4] == b"PK\x03\x04"
+
+
+def archive_text(body: bytes, seconds: float) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+    """(text of the PDFs in a zip or signed container, a note, the first title). The note says what was not read; the
+    pipeline keeps the bytes of every archive. Raises ValueError when it holds no PDF."""
+    archive = zipfile.ZipFile(io.BytesIO(body))
+    inside = [i for i in archive.infolist() if not i.is_dir() and not i.filename.startswith("META-INF/") and i.filename != "mimetype"]
+    pdfs = [i for i in inside if i.filename.lower().endswith(".pdf")]
+    if not pdfs:
+        raise ValueError(f"no PDF among its {len(inside)} files")
+    parts, notes, unread, title, room, deadline = [], [], [], None, MAX_ARCHIVE_BYTES, time.monotonic() + seconds
+    if len(inside) > len(pdfs):
+        notes.append(f"{len(inside) - len(pdfs)} files other than PDFs not read")
+    for number, info in enumerate(pdfs):
+        try:   # one damaged or encrypted PDF does not lose the others
+            with archive.open(info) as member:
+                data = member.read(room + 1)   # what it really unpacks to, not the size it declares: a bomb stops here
+            room -= len(data)
+            if room < 0 or time.monotonic() > deadline:
+                notes.append(f"read the first {number} of {len(pdfs)} PDFs")
+                break
+            text, note, own = pdf_text(data, deadline - time.monotonic())
+        except Exception as exc:
+            text, note, own = "", f"not read: {exc}", None
+        parts.append(text)
+        title = title or own
+        if note:
+            unread.append(f"PDF {number + 1} {note}")
+    notes += unread[:3] + ([f"and {len(unread) - 3} more PDFs"] if len(unread) > 3 else [])
+    return "\n".join(parts), "; ".join(notes) or None, title
 
 
 def _context() -> Any:

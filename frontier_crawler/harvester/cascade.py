@@ -26,7 +26,7 @@ import httpx
 
 from frontier_crawler.harvester import readers
 from frontier_crawler.harvester.courtesy import crawl_delay, sit_out
-from frontier_crawler.harvester.readers import Links, ReaderFailed, ReaderPool, decode, pdf_text, read_html
+from frontier_crawler.harvester.readers import Links, ReaderFailed, ReaderPool, archive_text, decode, is_archive, pdf_text, read_html
 from frontier_crawler.harvester.throttle import HostThrottle
 
 USER_AGENT = "Mozilla/5.0 (compatible; frontier-crawler/1.0; +https://github.com/howellcolston-hash/frontier-crawler)"
@@ -92,7 +92,7 @@ class ScrapeResult:
     raw_payload: bytes
     markdown_content: Optional[str]
     word_count: int
-    tier_used: str  # API | DOM_TRAFILATURA | HTTP_IMPERSONATE (HTML served after a refusal) | PDF | HEADLESS_PLAYWRIGHT
+    tier_used: str  # API | DOM_TRAFILATURA | HTTP_IMPERSONATE (HTML served after a refusal) | PDF | ARCHIVE (the PDFs in a zip) | HEADLESS_PLAYWRIGHT
     error_message: Optional[str]
     content_type: str = ""
     too_large_bytes: Optional[int] = None
@@ -454,7 +454,14 @@ class HarvesterCascade:
             except ReaderFailed as exc:
                 return served(None, "API", str(exc)), False
             return served(text, "API", undecoded(encoding)), False
-        if "application/pdf" in content_type.lower() or urlsplit(final_url).path.lower().endswith(".pdf"):
+        if is_archive(body):   # read as HTML it stored its bytes as text
+            try:
+                with timed(self.timings, "pdf_text"):
+                    text, note, title = await self._readers.run(PDF_SECONDS + readers.MARGIN_SECONDS, archive_text, body, PDF_SECONDS)
+            except Exception as exc:   # no PDF inside, damaged, or the reader crashed or hung
+                return served(None, "ARCHIVE", f"archive not read: {exc}"), False
+            return served(text, "ARCHIVE", note, title=title), False
+        if body[:5] == b"%PDF-" or "application/pdf" in content_type.lower() or urlsplit(final_url).path.lower().endswith(".pdf"):
             try:
                 with timed(self.timings, "pdf_text"):  # the round trip to a reader process
                     text, note, title = await self._readers.run(PDF_SECONDS + readers.MARGIN_SECONDS, self.read_pdf, body, PDF_SECONDS)
