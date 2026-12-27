@@ -14,7 +14,7 @@ import subprocess
 import sys
 import time
 
-# (HH:MM UTC, workflow, run title, inputs, grace minutes). All PROVISIONAL. Titles match the workflows' run-name.
+# (HH:MM UTC, after a weekday if weekly; workflow, run title, inputs, grace minutes). All PROVISIONAL. Titles match the workflows' run-name.
 SLOTS = [
     ("00:17", "crawl.yml", "crawl crawl", {"command": "crawl"}, 90),
     ("06:17", "crawl.yml", "crawl crawl", {"command": "crawl"}, 90),
@@ -31,6 +31,8 @@ SLOTS = [
     ("11:47", "jobs.yml", "jobs scout ", {"job": "scout"}, 240),
     ("13:41", "jobs.yml", "jobs raw-checks ", {"job": "raw-checks"}, 240),
     ("16:23", "jobs.yml", "jobs engine-sync sync", {"job": "engine-sync", "command": "sync"}, 180),
+    # weekly, after Sunday's daily runs: read the bulk publications again, then clear the copies that replaces
+    ("Sun 14:47", "jobs.yml", "jobs refresh ", {"job": "refresh"}, 360),
 ]
 WINDOW = dt.timedelta(hours=5, minutes=30)  # PROVISIONAL: under the 6-hour limit of a hosted job
 REPO = os.environ.get("GITHUB_REPOSITORY", "howellcolston-hash/frontier-crawler")
@@ -41,7 +43,10 @@ def due(start: dt.datetime, end: dt.datetime) -> list:
     out = []
     for day in (start.date() - dt.timedelta(days=1), start.date(), start.date() + dt.timedelta(days=1)):
         for hm, wf, title, inputs, grace in SLOTS:
+            *weekday, hm = hm.split()
             t = dt.datetime.combine(day, dt.time.fromisoformat(hm), dt.timezone.utc)
+            if weekday not in ([], [f"{day:%a}"]):
+                continue
             if start - dt.timedelta(minutes=grace) <= t < end:
                 out.append((t, wf, title, inputs))
     return sorted(out, key=lambda s: s[0])

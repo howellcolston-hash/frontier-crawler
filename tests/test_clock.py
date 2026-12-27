@@ -26,13 +26,20 @@ def test_grace_drops_stale_slots_and_wraps_midnight():
     assert ("00:17", "crawl crawl") in titles and ("02:31", "jobs collection daily") in titles
 
 
+def test_a_weekly_slot_fires_on_its_day_only():
+    def refreshes(day):
+        return [t for t, _, title, _ in clock.due(at(12, 0, day), at(12, 0, day) + clock.WINDOW) if title == "jobs refresh "]
+    assert refreshes(29) == [at(14, 47, 29)]  # a Sunday
+    assert not any(refreshes(d) for d in range(23, 29))
+
+
 def test_every_slot_has_a_title_the_workflows_produce():
     wfs = pathlib.Path(__file__).resolve().parents[1] / ".github" / "workflows"
     assert "run-name: \"crawl ${{ inputs.command || 'crawl' }}\"" in (wfs / "crawl.yml").read_text()
     assert ("run-name: \"jobs ${{ inputs.job }} ${{ (inputs.command == 'daily' || inputs.command == 'digest' || "
             "inputs.command == 'sync') && inputs.command || '' }}\"") in (wfs / "jobs.yml").read_text()
     for hm, wf, title, inputs, grace in clock.SLOTS:
-        dt.time.fromisoformat(hm)
+        dt.time.fromisoformat(hm.split()[-1])
         assert grace > 0
         if wf == "crawl.yml":
             assert title == f"crawl {inputs['command']}"
