@@ -367,24 +367,25 @@ def archive_text(body: bytes, seconds: float) -> Tuple[Optional[str], Optional[s
     pdfs = [i for i in inside if i.filename.lower().endswith(".pdf")]
     if not pdfs:
         raise ValueError(f"no PDF among its {len(inside)} files")
-    parts, notes, title, room, deadline = [], [], None, MAX_ARCHIVE_BYTES, time.monotonic() + seconds
+    parts, notes, unread, title, room, deadline = [], [], [], None, MAX_ARCHIVE_BYTES, time.monotonic() + seconds
     if len(inside) > len(pdfs):
         notes.append(f"{len(inside) - len(pdfs)} files other than PDFs not read")
     for number, info in enumerate(pdfs):
-        with archive.open(info) as member:
-            data = member.read(room + 1)   # what it really unpacks to, not the size it declares: a bomb stops here
-        room -= len(data)
-        if room < 0 or time.monotonic() > deadline:
-            notes.append(f"read the first {number} of {len(pdfs)} PDFs")
-            break
-        try:
+        try:   # one damaged or encrypted PDF does not lose the others
+            with archive.open(info) as member:
+                data = member.read(room + 1)   # what it really unpacks to, not the size it declares: a bomb stops here
+            room -= len(data)
+            if room < 0 or time.monotonic() > deadline:
+                notes.append(f"read the first {number} of {len(pdfs)} PDFs")
+                break
             text, note, own = pdf_text(data, deadline - time.monotonic())
-        except Exception as exc:   # one damaged or encrypted PDF does not lose the others
-            text, note, own = "", f"PDF {number + 1} not read: {exc}", None
+        except Exception as exc:
+            text, note, own = "", f"not read: {exc}", None
         parts.append(text)
         title = title or own
         if note:
-            notes.append(note)
+            unread.append(f"PDF {number + 1} {note}")
+    notes += unread[:3] + ([f"and {len(unread) - 3} more PDFs"] if len(unread) > 3 else [])
     return "\n".join(parts), "; ".join(notes) or None, title
 
 

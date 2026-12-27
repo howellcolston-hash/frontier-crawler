@@ -296,6 +296,13 @@ def test_a_signed_container_gives_the_text_of_its_pdfs() -> None:
 def test_what_an_archive_holds_besides_readable_pdfs_is_noted(monkeypatch: pytest.MonkeyPatch) -> None:
     text, note, _ = readers.archive_text(_zip({"a.pdf": PDF, "b.pdf": b"broken", "c.docx": b"x"}), 60)
     assert "Company 2" in text and note.startswith("1 files other than PDFs not read; PDF 2 not read")
+    many = readers.archive_text(_zip({"a.pdf": PDF, **{f"{i}.pdf": b"x" for i in range(9)}}), 60)
+    assert "Company 2" in many[0] and many[1].endswith("and 6 more PDFs")
+    locked = bytearray(_zip({"good.pdf": PDF, "locked.pdf": PDF}))   # the second one's checksum is wrong
+    at = locked.rindex(b"PK\x01\x02") + 16
+    locked[at] ^= 1
+    text, note, _ = readers.archive_text(bytes(locked), 60)
+    assert "Company 2" in text and note.startswith("PDF 2 not read")
     monkeypatch.setattr(readers, "MAX_ARCHIVE_BYTES", len(PDF) + 10)
     assert readers.archive_text(_zip({"a.pdf": PDF, "b.pdf": PDF}), 60)[1] == "read the first 1 of 2 PDFs"
 

@@ -23,7 +23,7 @@ from frontier_crawler.judge import questions as judging
 from frontier_crawler.judge.questions import relevance
 
 QUESTIONS_V1 = judging.active()  # the built-in example set
-from frontier_crawler.pipeline import FORECAST_KEY, Engine, _spread, block_marker
+from frontier_crawler.pipeline import FORECAST_KEY, Engine, _spread, block_marker, text_read
 from frontier_crawler.storage.shards import FETCH_SCHEMA, ShardWriter, bodies_of, day_folder
 from frontier_crawler.storage.state import BODY_HASHES_PATH
 from frontier_crawler.storage.store import HubStore, LocalStore
@@ -1016,3 +1016,8 @@ def test_a_lane_store_moves_only_the_crawl_state(tmp_path: Path) -> None:
     assert lane.list("state/queue") == ["state/queue/manifest.json"] and lane.list("fetches") == ["fetches/a.parquet"]
     with pytest.raises(ValueError):
         LaneStore(base, "../x")
+
+
+def test_an_archive_is_never_kept_as_text_only() -> None:
+    row = {"tier_used": "ARCHIVE", "content_type": "text/html", "word_count": 5000, "tier_note": None, "block_marker": None}
+    assert not text_read(row) and text_read({**row, "tier_used": "DOM_TRAFILATURA"})
