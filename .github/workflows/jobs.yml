@@ -34,7 +34,8 @@ concurrency:
   # evaluate) write only their own files, so they queue in a lane of their own and long ones do not hold the daily chain
   # long writes only its own files too and has a lane of its own; by-hand tender collector runs (backfills of long-lane
   # publishers) join it, since both rewrite tenders_ocds/long/state.json
-  group: ${{ ((inputs.job == 'long' || (inputs.job == 'module' && startsWith(inputs.command, 'collectors.tenders_ocds'))) && 'jobs-long') || (inputs.job == 'graph' || (inputs.job == 'module' && (startsWith(inputs.command, 'distil bakeoff') || startsWith(inputs.command, 'distil drift')
+  # discovery jobs are read-only and write only their own report folder, so they queue in a lane of their own
+  group: ${{ ((inputs.job == 'long' || (inputs.job == 'module' && startsWith(inputs.command, 'collectors.tenders_ocds'))) && 'jobs-long') || (inputs.job == 'module' && startsWith(inputs.command, 'analysis.discover') && 'jobs-discover') || (inputs.job == 'graph' || (inputs.job == 'module' && (startsWith(inputs.command, 'distil bakeoff') || startsWith(inputs.command, 'distil drift')
     || startsWith(inputs.command, 'distil export') || startsWith(inputs.command, 'distil textfix') || startsWith(inputs.command, 'distil score')
     || startsWith(inputs.command, 'distil evaluate')))) && 'jobs-models' || 'jobs' }}
   cancel-in-progress: false
