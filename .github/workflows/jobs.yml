@@ -34,12 +34,13 @@ concurrency:
   # evaluate) write only their own files, so they queue in a lane of their own and long ones do not hold the daily chain
   # long writes only its own files too and has a lane of its own; by-hand tender collector runs (backfills of long-lane
   # publishers) join it, since both rewrite tenders_ocds/long/state.json
+  # discovery jobs are read-only and write only their own report folder, so they queue in a lane of their own
   # the bulk load, its counts and compaction (demand registry, demand totals, storage_audit compact) take hours and write only
   # files of their own, so they queue apart too. `source` names a lane of its own for loads of different publications side
   # by side; compaction takes none, so there is only ever one
   group: ${{ (inputs.job == 'module' && startsWith(inputs.command, 'storage_audit compact') && 'jobs-database') || (inputs.job == 'module'
     && (startsWith(inputs.command, 'demand registry') || startsWith(inputs.command, 'demand totals')) && format('jobs-database{0}', inputs.source))
-    || ((inputs.job == 'long' || (inputs.job == 'module' && startsWith(inputs.command, 'collectors.tenders_ocds'))) && 'jobs-long') || (inputs.job == 'graph' || (inputs.job == 'module' && (startsWith(inputs.command, 'distil bakeoff') || startsWith(inputs.command, 'distil drift')
+    || ((inputs.job == 'long' || (inputs.job == 'module' && startsWith(inputs.command, 'collectors.tenders_ocds'))) && 'jobs-long') || (inputs.job == 'module' && startsWith(inputs.command, 'analysis.discover') && 'jobs-discover') || (inputs.job == 'graph' || (inputs.job == 'module' && (startsWith(inputs.command, 'distil bakeoff') || startsWith(inputs.command, 'distil drift')
     || startsWith(inputs.command, 'distil export') || startsWith(inputs.command, 'distil textfix') || startsWith(inputs.command, 'distil score')
     || startsWith(inputs.command, 'distil evaluate')))) && 'jobs-models' || 'jobs' }}
   cancel-in-progress: false
