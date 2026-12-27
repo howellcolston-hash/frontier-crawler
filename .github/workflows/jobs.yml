@@ -10,7 +10,7 @@ on:
     inputs:
       job:
         type: choice
-        options: [collection, engine-sync, scout, demand, collect-daily, raw-checks, graph, module, long]   # graph, module: by hand only
+        options: [collection, engine-sync, scout, demand, collect-daily, raw-checks, graph, module, long, refresh]   # graph, module: by hand only
         default: collection
       command:
         description: "the job's command (empty: its default)"
@@ -37,8 +37,8 @@ concurrency:
   # discovery jobs are read-only and write only their own report folder, so they queue in a lane of their own
   # the bulk load, its counts and compaction (demand registry, demand totals, storage_audit compact) take hours and write only
   # files of their own, so they queue apart too. `source` names a lane of its own for loads of different publications side
-  # by side; compaction takes none, so there is only ever one
-  group: ${{ (inputs.job == 'module' && startsWith(inputs.command, 'storage_audit compact') && 'jobs-database') || (inputs.job == 'module'
+  # by side; compaction takes none, so there is only ever one. The weekly refresh is a bulk load and a compaction, so it joins them
+  group: ${{ ((inputs.job == 'refresh' || (inputs.job == 'module' && startsWith(inputs.command, 'storage_audit compact'))) && 'jobs-database') || (inputs.job == 'module'
     && (startsWith(inputs.command, 'demand registry') || startsWith(inputs.command, 'demand totals')) && format('jobs-database{0}', inputs.source))
     || ((inputs.job == 'long' || (inputs.job == 'module' && startsWith(inputs.command, 'collectors.tenders_ocds'))) && 'jobs-long') || (inputs.job == 'module' && startsWith(inputs.command, 'analysis.discover') && 'jobs-discover') || (inputs.job == 'graph' || (inputs.job == 'module' && (startsWith(inputs.command, 'distil bakeoff') || startsWith(inputs.command, 'distil drift')
     || startsWith(inputs.command, 'distil export') || startsWith(inputs.command, 'distil textfix') || startsWith(inputs.command, 'distil score')
