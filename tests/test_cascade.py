@@ -307,6 +307,20 @@ def test_what_an_archive_holds_besides_readable_pdfs_is_noted(monkeypatch: pytes
     assert readers.archive_text(_zip({"a.pdf": PDF, "b.pdf": PDF}), 60)[1] == "read the first 1 of 2 PDFs"
 
 
+def _ddoc(files: Dict[str, bytes]) -> bytes:
+    inside = "".join(f'<DataFile ContentType="EMBEDDED_BASE64" Filename="{name}" Id="D{n}" MimeType="x">{base64.encodebytes(data).decode()}</DataFile>'
+                     for n, (name, data) in enumerate(files.items()))
+    return f'<?xml version="1.0" encoding="UTF-8"?>\n<SignedDoc format="DIGIDOC-XML" version="1.3">{inside}<Signature>AAAA</Signature></SignedDoc>'.encode()
+
+
+def test_an_older_signed_container_gives_the_text_of_its_pdfs() -> None:
+    """DDOC: XML with its files in Base64. Read as HTML, the Base64 was stored as the page's text."""
+    body = _ddoc({"a > b.PDF": PDF, "data.xml": b"<x/>"})
+    result = _fetch(lambda request: httpx.Response(200, content=body, headers={"content-type": "application/binary"}))
+    assert result.tier_used == "ARCHIVE" and result.raw_payload == body and result.error_message == "1 files other than PDFs not read"
+    assert "Company 2" in result.markdown_content and "JVBER" not in result.markdown_content
+
+
 def test_an_archive_without_pdfs_is_stored_without_text() -> None:
     body = _zip({"word/document.xml": b"x" * 5000})
     result = _fetch(lambda request: httpx.Response(200, content=body, headers={"content-type": "application/octet-stream"}))
