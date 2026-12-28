@@ -321,6 +321,13 @@ def test_an_older_signed_container_gives_the_text_of_its_pdfs() -> None:
     assert "Company 2" in result.markdown_content and "JVBER" not in result.markdown_content
 
 
+def test_a_container_inside_a_container_is_opened() -> None:
+    for body in (_ddoc({"a.ddoc": _ddoc({"report.pdf": PDF})}), _zip({"a.asice": _zip({"mimetype": b"x", "report.pdf": PDF})})):
+        assert "Company 2" in readers.archive_text(body, 60)[0]
+    text, note, _ = readers.archive_text(_zip({"a.pdf": PDF, "b.zip": b"PK\x03\x04 broken"}), 60)
+    assert "Company 2" in text and note == "1 files other than PDFs not read"
+
+
 def test_an_archive_without_pdfs_is_stored_without_text() -> None:
     body = _zip({"word/document.xml": b"x" * 5000})
     result = _fetch(lambda request: httpx.Response(200, content=body, headers={"content-type": "application/octet-stream"}))

@@ -357,6 +357,7 @@ def pdf_text(body: bytes, seconds: float) -> Tuple[str, Optional[str], Optional[
 
 
 _SIGNED_DOC = re.compile(rb"<(?:\w+:)?SignedDoc\b")
+_CONTAINERS = (".ddoc", ".bdoc", ".asice", ".sce", ".asics", ".zip")
 _DATA_FILE = re.compile(rb"""<(?:\w+:)?DataFile\b((?:[^>"']|"[^"]*"|'[^']*')*)>([^<]*)""")
 
 
@@ -371,7 +372,7 @@ def _unzip(archive: zipfile.ZipFile, info: zipfile.ZipInfo, most: int) -> bytes:
         return member.read(most)   # what it really unpacks to, not the size it declares: a bomb stops here
 
 
-def _members(body: bytes) -> List[Tuple[str, Callable[[int], bytes]]]:
+def _listing(body: bytes) -> List[Tuple[str, Callable[[int], bytes]]]:
     """(name, a function that reads at most so many bytes) of each file inside a zip or signed container."""
     if body[:2] == b"PK":
         archive = zipfile.ZipFile(io.BytesIO(body))
@@ -382,6 +383,22 @@ def _members(body: bytes) -> List[Tuple[str, Callable[[int], bytes]]]:
         name = re.search(rb"""\bFilename=["']([^"']*)""", attributes)
         files.append((name[1].decode("utf-8", "replace") if name else "", lambda most, content=content: base64.b64decode(content)[:most]))
     return files
+
+
+def _members(body: bytes) -> List[Tuple[str, Callable[[int], bytes]]]:
+    """_listing, with a container inside the container (a signed one is often signed again) replaced by its own files."""
+    files = _listing(body)
+    out = []
+    for name, read in files:
+        inner = []
+        if name.lower().endswith(_CONTAINERS):
+            try:
+                data = read(MAX_ARCHIVE_BYTES // len(files))   # all of them together stay within the limit
+                inner = _listing(data) if is_archive(data) else []
+            except Exception:   # damaged: it stays in the list as one file that is not a PDF
+                pass
+        out += inner or [(name, read)]
+    return out
 
 
 def archive_text(body: bytes, seconds: float) -> Tuple[Optional[str], Optional[str], Optional[str]]:
