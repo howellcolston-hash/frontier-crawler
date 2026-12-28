@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
+import time
 import zipfile
 from typing import Any, Dict, List, Optional
 
@@ -321,11 +322,24 @@ def test_an_older_signed_container_gives_the_text_of_its_pdfs() -> None:
     assert "Company 2" in result.markdown_content and "JVBER" not in result.markdown_content
 
 
-def test_a_container_inside_a_container_is_opened() -> None:
+def test_a_container_inside_a_container_is_opened(monkeypatch: pytest.MonkeyPatch) -> None:
     for body in (_ddoc({"a.ddoc": _ddoc({"report.pdf": PDF})}), _zip({"a.asice": _zip({"mimetype": b"x", "report.pdf": PDF})})):
         assert "Company 2" in readers.archive_text(body, 60)[0]
+    many = _zip({**{f"{i}.txt": b"x" for i in range(100)}, "a.ddoc": _ddoc({"O'Neill.pdf": PDF})})
+    monkeypatch.setattr(readers, "MAX_ARCHIVE_BYTES", 20 * len(PDF))   # an even share for each file would cut it short
+    assert "Company 2" in readers.archive_text(many, 60)[0]
     text, note, _ = readers.archive_text(_zip({"a.pdf": PDF, "b.zip": b"PK\x03\x04 broken"}), 60)
     assert "Company 2" in text and note == "1 files other than PDFs not read"
+
+
+@pytest.mark.parametrize("filler", [b"<DataFile ", b'<DataFile a="', b"<DataFile a='x' "])
+def test_a_hostile_signed_container_is_passed_over_quickly(filler: bytes) -> None:
+    started = time.monotonic()
+    with pytest.raises(ValueError):
+        readers.archive_text(b"<SignedDoc " + filler * 100_000, 60)
+    with pytest.raises(ValueError):
+        readers.archive_text(b"<SignedDoc <DataFile " + b"a='x' " * 1_000_000, 60)
+    assert time.monotonic() - started < 5
 
 
 def test_an_archive_without_pdfs_is_stored_without_text() -> None:

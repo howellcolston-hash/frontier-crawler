@@ -358,7 +358,9 @@ def pdf_text(body: bytes, seconds: float) -> Tuple[str, Optional[str], Optional[
 
 _SIGNED_DOC = re.compile(rb"<(?:\w+:)?SignedDoc\b")
 _CONTAINERS = (".ddoc", ".bdoc", ".asice", ".sce", ".asics", ".zip")
-_DATA_FILE = re.compile(rb"""<(?:\w+:)?DataFile\b((?:[^>"']|"[^"]*"|'[^']*')*)>([^<]*)""")
+# possessive, and no "<" inside a tag (XML allows none): a hostile page of unclosed tags is passed over in one go
+_DATA_FILE = re.compile(rb"""<(?:\w+:)?DataFile\b((?:[^<>"']++|"[^"<]*+"|'[^'<]*+')*+)>([^<]*)""")
+_FILE_NAME = re.compile(rb"""\bFilename=(?:"([^"]*)"|'([^']*)')""")
 
 
 def is_archive(body: bytes) -> bool:
@@ -380,21 +382,21 @@ def _listing(body: bytes) -> List[Tuple[str, Callable[[int], bytes]]]:
                 if not i.is_dir() and not i.filename.startswith("META-INF/") and i.filename != "mimetype"]
     files = []
     for attributes, content in _DATA_FILE.findall(body):
-        name = re.search(rb"""\bFilename=["']([^"']*)""", attributes)
-        files.append((name[1].decode("utf-8", "replace") if name else "", lambda most, content=content: base64.b64decode(content)[:most]))
+        name = _FILE_NAME.search(attributes)
+        files.append(((name[1] or name[2] or b"").decode("utf-8", "replace") if name else "", lambda most, content=content: base64.b64decode(content)[:most]))
     return files
 
 
 def _members(body: bytes) -> List[Tuple[str, Callable[[int], bytes]]]:
     """_listing, with a container inside the container (a signed one is often signed again) replaced by its own files."""
-    files = _listing(body)
-    out = []
-    for name, read in files:
+    out, room = [], MAX_ARCHIVE_BYTES   # what the inner containers may hold together
+    for name, read in _listing(body):
         inner = []
         if name.lower().endswith(_CONTAINERS):
             try:
-                data = read(MAX_ARCHIVE_BYTES // len(files))   # all of them together stay within the limit
-                inner = _listing(data) if is_archive(data) else []
+                data = read(room + 1)
+                room -= min(len(data), room)
+                inner = _listing(data) if room and is_archive(data) else []
             except Exception:   # damaged: it stays in the list as one file that is not a PDF
                 pass
         out += inner or [(name, read)]
