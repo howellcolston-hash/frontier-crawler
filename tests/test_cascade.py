@@ -448,7 +448,7 @@ def test_each_fetch_reports_its_own_wait_for_the_hosts_turn() -> None:
     from frontier_crawler.harvester.throttle import HostThrottle
 
     async def run() -> List[ScrapeResult]:
-        fetcher = HarvesterCascade(client=httpx.AsyncClient(transport=httpx.MockTransport(_html(f"<p>{WORDS}</p>"))), throttle=HostThrottle(0.05))
+        fetcher = HarvesterCascade(client=httpx.AsyncClient(transport=httpx.MockTransport(_html(f"<p>{WORDS}</p>"))), throttle=HostThrottle(0.5))   # 0.5: starting the reader processes in the first fetch can take longer than 0.05
         return [await fetcher.fetch("https://a.test/x"), await fetcher.fetch("https://a.test/y")]
 
     first, second = asyncio.run(run())
