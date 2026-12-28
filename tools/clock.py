@@ -27,6 +27,9 @@ SLOTS = [
     ("02:03", "jobs.yml", "jobs engine-sync digest", {"job": "engine-sync", "command": "digest"}, 180),
     ("02:31", "jobs.yml", "jobs collection daily", {"job": "collection", "command": "daily", "dry_run": "false"}, 240),
     ("03:37", "jobs.yml", "jobs long ", {"job": "long"}, 240),
+    # again twice while Ukraine's feed is weeks behind: one run gains about two days of changes; a run that is up to date ends in minutes
+    ("10:37", "jobs.yml", "jobs long ", {"job": "long"}, 240),
+    ("17:37", "jobs.yml", "jobs long ", {"job": "long"}, 240),
     ("10:17", "jobs.yml", "jobs collect-daily ", {"job": "collect-daily"}, 240),
     ("11:47", "jobs.yml", "jobs scout ", {"job": "scout"}, 240),
     ("13:41", "jobs.yml", "jobs raw-checks ", {"job": "raw-checks"}, 240),
