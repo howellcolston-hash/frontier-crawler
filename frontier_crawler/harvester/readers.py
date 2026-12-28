@@ -17,6 +17,7 @@ This module imports only the standard library, trafilatura and lxml (pypdfium2 w
 from __future__ import annotations
 
 import asyncio
+import base64
 import codecs
 import datetime as dt
 import faulthandler
@@ -29,6 +30,7 @@ import zipfile
 import zlib
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
+from functools import partial
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 from urllib.parse import urldefrag, urljoin, urlsplit, urlunsplit
 
@@ -354,26 +356,66 @@ def pdf_text(body: bytes, seconds: float) -> Tuple[str, Optional[str], Optional[
         pdf.close()
 
 
+_SIGNED_DOC = re.compile(rb"<(?:\w+:)?SignedDoc\b")
+_CONTAINERS = (".ddoc", ".bdoc", ".asice", ".sce", ".asics", ".zip")
+# possessive, and no "<" inside a tag (XML allows none): a hostile page of unclosed tags is passed over in one go
+_DATA_FILE = re.compile(rb"""<(?:\w+:)?DataFile\b((?:[^<>"']++|"[^"<]*+"|'[^'<]*+')*+)>([^<]*)""")
+_FILE_NAME = re.compile(rb"""\bFilename=(?:"([^"]*)"|'([^']*)')""")
+
+
 def is_archive(body: bytes) -> bool:
-    """A zip by its first bytes: also Office files and signed containers, whatever type the server gives them."""
-    return body[:4] == b"PK\x03\x04"
+    """A zip by its first bytes (also Office files and signed containers, whatever type the server gives them), or an
+    older signed container (DDOC): XML that holds its files as Base64."""
+    return body[:4] == b"PK\x03\x04" or bool(_SIGNED_DOC.search(body[:1000]))
+
+
+def _unzip(archive: zipfile.ZipFile, info: zipfile.ZipInfo, most: int) -> bytes:
+    with archive.open(info) as member:
+        return member.read(most)   # what it really unpacks to, not the size it declares: a bomb stops here
+
+
+def _listing(body: bytes) -> List[Tuple[str, Callable[[int], bytes]]]:
+    """(name, a function that reads at most so many bytes) of each file inside a zip or signed container."""
+    if body[:2] == b"PK":
+        archive = zipfile.ZipFile(io.BytesIO(body))
+        return [(i.filename, partial(_unzip, archive, i)) for i in archive.infolist()
+                if not i.is_dir() and not i.filename.startswith("META-INF/") and i.filename != "mimetype"]
+    files = []
+    for attributes, content in _DATA_FILE.findall(body):
+        name = _FILE_NAME.search(attributes)
+        files.append(((name[1] or name[2] or b"").decode("utf-8", "replace") if name else "", lambda most, content=content: base64.b64decode(content)[:most]))
+    return files
+
+
+def _members(body: bytes) -> List[Tuple[str, Callable[[int], bytes]]]:
+    """_listing, with a container inside the container (a signed one is often signed again) replaced by its own files."""
+    out, room = [], MAX_ARCHIVE_BYTES   # what the inner containers may hold together
+    for name, read in _listing(body):
+        inner = []
+        if name.lower().endswith(_CONTAINERS):
+            try:
+                data = read(room + 1)
+                room -= min(len(data), room)
+                inner = _listing(data) if room and is_archive(data) else []
+            except Exception:   # damaged: it stays in the list as one file that is not a PDF
+                pass
+        out += inner or [(name, read)]
+    return out
 
 
 def archive_text(body: bytes, seconds: float) -> Tuple[Optional[str], Optional[str], Optional[str]]:
     """(text of the PDFs in a zip or signed container, a note, the first title). The note says what was not read; the
     pipeline keeps the bytes of every archive. Raises ValueError when it holds no PDF."""
-    archive = zipfile.ZipFile(io.BytesIO(body))
-    inside = [i for i in archive.infolist() if not i.is_dir() and not i.filename.startswith("META-INF/") and i.filename != "mimetype"]
-    pdfs = [i for i in inside if i.filename.lower().endswith(".pdf")]
+    inside = _members(body)
+    pdfs = [read for name, read in inside if name.lower().endswith(".pdf")]
     if not pdfs:
         raise ValueError(f"no PDF among its {len(inside)} files")
     parts, notes, unread, title, room, deadline = [], [], [], None, MAX_ARCHIVE_BYTES, time.monotonic() + seconds
     if len(inside) > len(pdfs):
         notes.append(f"{len(inside) - len(pdfs)} files other than PDFs not read")
-    for number, info in enumerate(pdfs):
+    for number, read in enumerate(pdfs):
         try:   # one damaged or encrypted PDF does not lose the others
-            with archive.open(info) as member:
-                data = member.read(room + 1)   # what it really unpacks to, not the size it declares: a bomb stops here
+            data = read(room + 1)
             room -= len(data)
             if room < 0 or time.monotonic() > deadline:
                 notes.append(f"read the first {number} of {len(pdfs)} PDFs")
