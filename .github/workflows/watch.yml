@@ -1,0 +1,26 @@
+# Twice a day: opens an issue here when the daily runs stop succeeding or their credential is about to end (tools/watch.py).
+# On GitHub's own schedule, not the clock's, so that it also notices a stopped clock. Late is fine.
+# GitHub turns schedules off in a public repository after 60 days without a commit.
+name: watch
+on:
+  schedule:
+    - cron: "43 4,16 * * *"
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+  issues: write
+concurrency:
+  group: watch
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python -m tools.watch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TOKEN: ${{ secrets.HORIZON_DATA_TOKEN }}
