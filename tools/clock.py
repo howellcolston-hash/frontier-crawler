@@ -35,6 +35,8 @@ SLOTS = [
     ("11:47", "jobs.yml", "jobs scout ", {"job": "scout"}, 240),
     ("13:41", "jobs.yml", "jobs raw-checks ", {"job": "raw-checks"}, 240),
     ("16:23", "jobs.yml", "jobs engine-sync sync", {"job": "engine-sync", "command": "sync"}, 180),
+    # samples of a live signal that is gone if missed; the grace stays under the two hours between them
+    *[(f"{h:02d}:29", "jobs.yml", "jobs ships ", {"job": "ships"}, 60) for h in range(0, 24, 2)],
     # weekly, after Sunday's daily runs: read the bulk publications again, then clear the copies that replaces
     ("Sun 14:47", "jobs.yml", "jobs refresh ", {"job": "refresh"}, 360),
 ]
